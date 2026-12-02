@@ -148,7 +148,7 @@ if os.environ.get('GP_WAN_FALLBACK_Q3') == '1':
     VIDEO_MODELS['wan22_a14b_q4ks']['t2v'] = WAN_WEIGHTS_Q3_FALLBACK['t2v']
     VIDEO_MODELS['wan22_a14b_q4ks']['i2v'] = WAN_WEIGHTS_Q3_FALLBACK['i2v']
 
-DEFAULT_VIDEO_MODEL = os.environ.get('GP_DEFAULT_VIDEO_MODEL', 'wan22_a14b_q4ks')
+DEFAULT_VIDEO_MODEL = os.environ.get('GP_DEFAULT_VIDEO_MODEL', 'wan22_a14b_fp8')
 WAN_WEIGHTS = {
     't2v': VIDEO_MODELS[DEFAULT_VIDEO_MODEL]['t2v'],
     'i2v': VIDEO_MODELS[DEFAULT_VIDEO_MODEL]['i2v'],
