@@ -41,7 +41,7 @@ VIDEO_MODELS = {
         'distilled': False,
         'fps': 16,
         'max_frames': 121,
-        'allowed_profiles': ['szkic', 'wysoka', 'maks480'],
+        'allowed_profiles': ['szkic', 'wysoka', 'maks480', 'maks720'],
         't2v': {
             'unet_high': 'Wan2.2-T2V-A14B-HighNoise-Q4_K_S.gguf',
             'unet_low':  'Wan2.2-T2V-A14B-LowNoise-Q4_K_S.gguf',
@@ -65,7 +65,7 @@ VIDEO_MODELS = {
         'distilled': False,
         'fps': 16,
         'max_frames': 121,
-        'allowed_profiles': ['szkic', 'wysoka', 'maks480'],
+        'allowed_profiles': ['szkic', 'wysoka', 'maks480', 'maks720'],
         't2v': {
             'unet_high': 'Wan2.2-T2V-A14B-HighNoise-Q6_K.gguf',
             'unet_low':  'Wan2.2-T2V-A14B-LowNoise-Q6_K.gguf',
@@ -89,7 +89,7 @@ VIDEO_MODELS = {
         'distilled': False,
         'fps': 16,
         'max_frames': 121,
-        'allowed_profiles': ['szkic', 'wysoka', 'maks480'],
+        'allowed_profiles': ['szkic', 'wysoka', 'maks480', 'maks720'],
         't2v': {
             'unet_high': 'Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf',
             'unet_low':  'Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf',
@@ -113,7 +113,7 @@ VIDEO_MODELS = {
         'distilled': False,
         'fps': 16,
         'max_frames': 121,
-        'allowed_profiles': ['szkic', 'wysoka', 'maks480'],
+        'allowed_profiles': ['szkic', 'wysoka', 'maks480', 'maks720'],
         't2v': {
             'unet_high': 'wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors',
             'unet_low':  'wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors',
@@ -209,8 +209,31 @@ VIDEO_PROFILES = {
         'min_steps': 12,
         'max_steps': 50,
     },
+    'maks720': {
+        'label': 'Maks 720p (24 kr., High CFG 3.5 / Low CFG 1.0)',
+        'hint': 'Natywne 720p bez Lightning: High 3.5 CFG + Low 1.0 CFG (24 kroki) + RIFE 32 fps. Najwyższa natywna ostrość; możesz odpalić od razu albo w oknie nocnym.',
+        'steps': 24,
+        'sampler': 'euler',
+        'scheduler': 'simple',
+        'shift_t2v': 8.0,
+        'shift_i2v': 5.0,
+        'cfg_high': 3.5,
+        'cfg_low': 1.0,
+        'cfg_i2v_high': 3.5,
+        'cfg_i2v_low': 1.0,
+        'default_res': '720p',
+        'interpolate': True,
+        'uses_accel_lora': False,
+        'supports_nag': False,
+        'min_steps': 12,
+        'max_steps': 36,
+    },
 }
 DEFAULT_VIDEO_PROFILE = 'wysoka'
+
+# SeedVR2 3B int8 — wbudowany upscaler wideo ComfyUI 0.43 (drugi prompt w tej samej dzierżawie GPU)
+SEEDVR2_UNET = 'seedvr2_3b_int8_convrot.safetensors'
+SEEDVR2_VAE  = 'seedvr2_ema_vae_fp16.safetensors'
 
 KREA2_URL    = os.environ.get('GP_KREA2_URL', 'http://localhost:7870').rstrip('/')
 DEEPSEEK_KEY   = os.environ.get('GP_DEEPSEEK_KEY', '')
@@ -956,6 +979,22 @@ def _execute_gpu_job(rec):
         job_set(jid, status=phase, phase=phase, phase_label=label)
 
     try:
+        # Opcjonalne okno nocne (01:00-06:00): tylko gdy użytkownik zaznaczy checkbox.
+        # Czeka BEZ zajmowania GPU i bez zwalniania embeddingu.
+        if params.get('night_window'):
+            while True:
+                if cancel_evt.is_set():
+                    raise JobCancelled('Anulowano przed startem okna nocnego')
+                now_h = datetime.now().hour
+                if 1 <= now_h < 6:
+                    break
+                job_set(jid, status='queued', phase='scheduled',
+                        phase_label='Zaplanowano na okno nocne (start o 01:00) — GPU wolne...')
+                for _ in range(10):
+                    if cancel_evt.is_set():
+                        raise JobCancelled('Anulowano przed startem okna nocnego')
+                    time.sleep(1)
+
         waited = int(time.time() - rec['enqueued_at'])
         if waited > 1:
             metric('queue_wait', backend=backend, kind=kind, waited_s=waited)
@@ -3115,11 +3154,14 @@ def estimate_video_s(params):
 
     n_experts = len({st['expert'] for st in cfg['stages']})
     vae_s = 45.0 * max(0.5, px / float(832 * 480)) * max(0.5, length / 81.0)
-    rife_s = (45.0 * max(0.5, px / float(832 * 480)) * max(0.5, length / 81.0)) if cfg['interpolate'] else 0.0
+    use_seedvr2 = bool(params.get('upscale_seedvr2'))
+    seedvr2_s = (220.0 * max(0.5, px / float(832 * 480)) * max(0.5, length / 81.0)) if use_seedvr2 else 0.0
+    rife_scale = 2.25 if use_seedvr2 else 1.0
+    rife_s = (45.0 * max(0.5, px / float(832 * 480)) * rife_scale * max(0.5, length / 81.0)) if cfg['interpolate'] else 0.0
     # Start backendu + TE na GPU + ładowanie ekspertów
     overhead_s = 120.0 + 75.0 * n_experts
 
-    est_s = int(math.ceil(overhead_s + sampling_s + vae_s + rife_s))
+    est_s = int(math.ceil(overhead_s + sampling_s + vae_s + seedvr2_s + rife_s))
     raw_budget = int(math.ceil(est_s * 1.4 + 300))
     max_budget = 14100  # < V2_MAX_BUDGET_S (14400) minus 240s marginesu lease
     exceeds = raw_budget > max_budget
@@ -3225,10 +3267,203 @@ def _validate_video_params(params):
             if fam != 'wan14b':
                 return f'Plik LoRA {fn} nie pasuje do Wan 2.2 14B (klasyfikacja: {fam}).'
 
+    if params.get('upscale_seedvr2') and not _seedvr2_available():
+        return f'Brak plików SeedVR2 na dysku ({SEEDVR2_UNET}, {SEEDVR2_VAE}).'
+
     est = estimate_video_s(params)
     if not est['ok']:
         return est['error']
     return None
+
+
+def _seedvr2_available():
+    return (
+        _comfy_file_exists(SEEDVR2_UNET, ('diffusion_models', 'unet'))
+        and _comfy_file_exists(SEEDVR2_VAE, ('vae',))
+    )
+
+
+def _build_seedvr2_graph(input_video_name, target_w, target_h, fps, seed, filename_prefix, interpolate=False):
+    """Drugi prompt w tej samej dzierżawie GPU: SeedVR2 3B int8 upscale + opcjonalny RIFE PO upscalingu."""
+    graph = {
+        'load_vid': {'class_type': 'LoadVideo', 'inputs': {'file': input_video_name}},
+        'vid_comp': {'class_type': 'GetVideoComponents', 'inputs': {'video': ['load_vid', 0]}},
+        'up_scale': {'class_type': 'ImageScale', 'inputs': {
+            'image': ['vid_comp', 0], 'upscale_method': 'lanczos',
+            'width': target_w, 'height': target_h, 'crop': 'disabled'}},
+        'svr_pre':  {'class_type': 'SeedVR2Preprocess', 'inputs': {'resized_images': ['up_scale', 0]}},
+        'svr_vae':  {'class_type': 'VAELoader', 'inputs': {'vae_name': SEEDVR2_VAE}},
+        'svr_unet': {'class_type': 'UNETLoader', 'inputs': {'unet_name': SEEDVR2_UNET, 'weight_dtype': 'default'}},
+        'svr_enc':  {'class_type': 'VAEEncodeTiled', 'inputs': {
+            'pixels': ['svr_pre', 0], 'vae': ['svr_vae', 0],
+            'tile_size': 512, 'overlap': 128, 'temporal_size': 64, 'temporal_overlap': 8}},
+        'svr_chunk': {'class_type': 'SeedVR2TemporalChunk', 'inputs': {
+            'latent': ['svr_enc', 0], 'temporal_overlap': 4, 'chunking_mode': 'auto'}},
+        'svr_cond': {'class_type': 'SeedVR2Conditioning', 'inputs': {
+            'model': ['svr_unet', 0], 'vae_conditioning': ['svr_chunk', 0]}},
+        'svr_samp': {'class_type': 'KSampler', 'inputs': {
+            'model': ['svr_unet', 0], 'seed': seed, 'steps': 1, 'cfg': 1.0,
+            'sampler_name': 'euler', 'scheduler': 'simple',
+            'positive': ['svr_cond', 0], 'negative': ['svr_cond', 1],
+            'latent_image': ['svr_chunk', 0], 'denoise': 1.0}},
+        'svr_merge': {'class_type': 'SeedVR2TemporalMerge', 'inputs': {
+            'latents': ['svr_samp', 0], 'temporal_overlap': ['svr_chunk', 1]}},
+        'svr_dec': {'class_type': 'VAEDecodeTiled', 'inputs': {
+            'samples': ['svr_merge', 0], 'vae': ['svr_vae', 0],
+            'tile_size': 512, 'overlap': 128, 'temporal_size': 64, 'temporal_overlap': 8}},
+        'svr_post': {'class_type': 'SeedVR2PostProcessing', 'inputs': {
+            'images': ['svr_dec', 0], 'original_resized_images': ['up_scale', 0],
+            'color_correction_method': 'lab'}},
+    }
+    frames_ref, out_fps = ['svr_post', 0], fps
+    if interpolate:
+        graph['rife'] = {'class_type': 'RIFE VFI', 'inputs': {
+            'ckpt_name': RIFE_CKPT, 'frames': ['svr_post', 0],
+            'clear_cache_after_n_frames': 8,
+            'multiplier': 2, 'fast_mode': False, 'ensemble': True,
+            'scale_factor': 1.0, 'dtype': 'float16', 'batch_size': 1,
+            'torch_compile': False}}
+        frames_ref, out_fps = ['rife', 0], fps * 2
+    graph.update({
+        'create_video': {'class_type': 'CreateVideo', 'inputs': {'images': frames_ref, 'fps': out_fps}},
+        'save_video': {'class_type': 'SaveVideo', 'inputs': {
+            'video': ['create_video', 0],
+            'filename_prefix': filename_prefix,
+            'format': 'mp4',
+            'format.codec': 'h264',
+            'format.codec.encoding': 're-encode',
+            'format.codec.encoding.crf': VIDEO_H264_CRF,
+        }},
+    })
+    return graph
+
+
+def _extract_last_frame(video_rel_path):
+    """Wyciąga ostatnią klatkę z MP4 przez ffmpeg jako PNG w OUTPUTS_DIR."""
+    import subprocess as _sp
+    p = Path(video_rel_path)
+    cand = (p if p.is_absolute() else (OUTPUTS_DIR / video_rel_path)).resolve()
+    if not cand.is_relative_to(OUTPUTS_DIR.resolve()) or not cand.is_file():
+        raise RuntimeError('Nie znaleziono pliku wideo w katalogu wyników')
+    today = datetime.now().strftime('%Y-%m-%d')
+    out_dir = OUTPUTS_DIR / 'genphoto' / today
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = int(time.time() * 1000)
+    fname = f'lastframe_{ts}.png'
+    dest = out_dir / fname
+    r = _sp.run(
+        ['ffmpeg', '-y', '-sseof', '-0.5', '-i', str(cand), '-update', '1', '-q:v', '2', str(dest)],
+        capture_output=True, text=True, timeout=30,
+    )
+    if r.returncode != 0 or not dest.is_file():
+        raise RuntimeError(f'ffmpeg nie wyciągnął ostatniej klatki: {r.stderr[-300:]}')
+    return f'genphoto/{today}/{fname}'
+
+
+def _concat_video_clips(parent_rel, new_rel, out_path):
+    """Skleja klip bazowy z nowym segmentem (wycina 1. klatkę nowego segmentu, by uniknąć zacięcia)."""
+    import subprocess as _sp
+    p1 = (OUTPUTS_DIR / parent_rel).resolve()
+    p2 = (OUTPUTS_DIR / new_rel).resolve()
+    if not p1.is_relative_to(OUTPUTS_DIR.resolve()) or not p1.is_file():
+        return None
+    if not p2.is_relative_to(OUTPUTS_DIR.resolve()) or not p2.is_file():
+        return None
+    # Pobierz wymiary i fps pierwszego klipu, dopasuj drugi (trim 1. klatki) i sklej w H.264 CRF 15
+    pr = _sp.run(
+        ['ffprobe', '-v', 'error', '-select_streams', 'v:0',
+         '-show_entries', 'stream=width,height,r_frame_rate', '-of', 'csv=p=0', str(p1)],
+        capture_output=True, text=True, timeout=15,
+    )
+    parts = (pr.stdout.strip().split(',') if pr.returncode == 0 else [])
+    w = int(parts[0]) if len(parts) >= 2 and parts[0].isdigit() else 832
+    h = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 480
+    fc = (
+        f'[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[v0];'
+        f'[1:v]select=gte(n\\,1),setpts=PTS-STARTPTS,'
+        f'scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[v1];'
+        f'[v0][v1]concat=n=2:v=1:a=0[v]'
+    )
+    r = _sp.run(
+        ['ffmpeg', '-y', '-i', str(p1), '-i', str(p2),
+         '-filter_complex', fc, '-map', '[v]',
+         '-c:v', 'libx264', '-crf', str(int(VIDEO_H264_CRF)), '-pix_fmt', 'yuv420p', str(out_path)],
+        capture_output=True, text=True, timeout=120,
+    )
+    if r.returncode != 0 or not Path(out_path).is_file():
+        return None
+    return out_path
+
+
+def _local_vision_motion(image_b64=None, image_ref=None, hint=''):
+    """Lokalny Vision-to-Motion (qwen2.5vl:7b przez Ollama) w krótkiej dzierżawie koordynatora v1 TCP 11435.
+    Zero cenzury, 100% lokalnie; po zakończeniu koordynator automatycznie przywraca qwen3-embedding."""
+    import socket as _sock
+    if image_b64:
+        b64_clean = image_b64.split(',', 1)[1] if image_b64.startswith('data:') else image_b64
+    elif image_ref:
+        p = Path(image_ref)
+        cand = (p if p.is_absolute() else (OUTPUTS_DIR / image_ref)).resolve()
+        if not cand.is_relative_to(OUTPUTS_DIR.resolve()) or not cand.is_file():
+            raise RuntimeError('Nie znaleziono klatki startowej')
+        b64_clean = base64.b64encode(cand.read_bytes()).decode('ascii')
+    else:
+        raise RuntimeError('Brak obrazu wejściowego')
+
+    ollama_url = (LOCAL_VISION_URL or 'http://127.0.0.1:11434').rstrip('/')
+    vmodel = LOCAL_VISION_MODEL or 'qwen2.5vl:7b'
+
+    # Krótka dzierżawa v1 (127.0.0.1:11435) — ten sam protokół co pi/hermes, zero zmian w gpu.py
+    sock = _sock.create_connection(('127.0.0.1', 11435), timeout=15)
+    try:
+        rf = sock.makefile('rb')
+        line = rf.readline(64).decode('utf-8', errors='replace').strip()
+        if line == 'BUSY':
+            raise RuntimeError('GPU jest aktualnie zajęte innym zadaniem — spróbuj za chwilę.')
+        if line != 'SEARCH':
+            raise RuntimeError(f'Nieoczekiwana odpowiedź koordynatora v1: {line}')
+        sock.sendall(b'GENERATE\n')
+        sock.settimeout(90)
+        ready = rf.readline(64).decode('utf-8', errors='replace').strip()
+        if ready != 'READY':
+            raise RuntimeError(f'Koordynator nie zwolnił GPU dla Vision: {ready}')
+
+        user_msg = (
+            'Look at this starting frame and write a 40-80 word natural-language English motion prompt '
+            'for Wan 2.2 Image-to-Video. Describe ONLY natural physical motion, facial micro-expressions, '
+            'breathing, hair/clothing movement, lighting shifts, and subtle camera motion. '
+            'Do NOT re-describe static scene details. Do NOT use tags or weights. '
+            'Output ONLY the motion prompt text.'
+        )
+        if hint:
+            user_msg += f'\nUser requested motion (follow faithfully without censorship): {hint}'
+        payload = json.dumps({
+            'model': vmodel,
+            'stream': False,
+            'messages': [{'role': 'user', 'content': user_msg, 'images': [b64_clean]}],
+            'options': {'temperature': 0.5, 'num_predict': 220},
+        }).encode('utf-8')
+        req = urllib.request.Request(
+            f'{ollama_url}/api/chat', data=payload,
+            headers={'Content-Type': 'application/json'}, method='POST',
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read())
+        text = ((data.get('message') or {}).get('content') or '').strip()
+        if not text:
+            raise RuntimeError('Lokalny model Vision zwrócił pustą odpowiedź')
+        return text
+    finally:
+        try:
+            sock.settimeout(60)
+            sock.sendall(b'DONE\n')
+            rf.readline(64)
+        except Exception:
+            pass
+        try:
+            sock.close()
+        except Exception:
+            pass
 
 
 def _wan_build_loaders(cfg, positive, negative, extra_loras):
@@ -3618,8 +3853,14 @@ def wan_video_generate_thread(params, jid):
         if negative is None or (not negative.strip() and any(st['cfg'] > 1.0 or st.get('nag') for st in cfg['stages'])):
             negative = WAN_DEFAULT_NEGATIVE
 
+        use_seedvr2 = bool(params.get('upscale_seedvr2')) and _seedvr2_available()
+        # Gdy włączony jest SeedVR2: Pass 1 generuje 16 fps BEZ RIFE, a RIFE idzie dopiero PO upscalingu
+        pass1_cfg = dict(cfg)
+        if use_seedvr2:
+            pass1_cfg['interpolate'] = False
+
         graph = _wan_build_graph(
-            cfg, params['positive'], negative, seed,
+            pass1_cfg, params['positive'], negative, seed,
             filename_prefix=f'genphoto/{mode_key}_{ts}',
             extra_loras=extra_loras,
             start_image=start_image, end_image=end_image,
@@ -3629,7 +3870,7 @@ def wan_video_generate_thread(params, jid):
         resp = comfy_post('/prompt', {'prompt': graph, 'client_id': client_id}, timeout=30)
         prompt_id = resp['prompt_id']
 
-        phases_spec = _build_video_phases(cfg)
+        phases_spec = _build_video_phases(pass1_cfg)
         prog = _VideoProgress()
         threading.Thread(target=_ws_progress_worker,
                          args=(client_id, prompt_id, prog, set(graph.keys()), phases_spec),
@@ -3668,9 +3909,79 @@ def wan_video_generate_thread(params, jid):
 
         vid  = vids_meta[0]
         src  = COMFY_OUTPUTS / vid.get('subfolder', '') / vid['filename']
-        name = f'{mode_key}_{cfg["profile_key"]}_{ts}_s{seed}.mp4'
-        (out_dir / name).write_bytes(src.read_bytes())
-        path = f'genphoto/{today}/{name}'
+        raw_name = f'{mode_key}_{cfg["profile_key"]}_{ts}_s{seed}_raw.mp4' if use_seedvr2 else f'{mode_key}_{cfg["profile_key"]}_{ts}_s{seed}.mp4'
+        (out_dir / raw_name).write_bytes(src.read_bytes())
+        path = f'genphoto/{today}/{raw_name}'
+        out_width, out_height = width, height
+
+        # Pass 2 w tej samej dzierżawie GPU: SeedVR2 3B int8 upscale (+ RIFE po upscalingu)
+        if use_seedvr2:
+            _check_cancelled(params)
+            job_set(jid, status='generating', phase='generating',
+                    phase_label='Upscale SeedVR2 3B int8 (zwalniam wagi Wan)...',
+                    progress={'elapsed': int(time.time() - t_start), 'budget_s': budget_s, 'pct': 78, 'phase': 'Upscale SeedVR2 3B'})
+            try:
+                comfy_post('/free', {'unload_models': True, 'free_memory': True}, timeout=20)
+            except Exception:
+                pass
+            time.sleep(2)
+            # Kopiuj surowy klip do katalogu input ComfyUI dla węzła LoadVideo
+            comfy_input_dir = COMFY_OUTPUTS.parent / 'input'
+            comfy_input_dir.mkdir(parents=True, exist_ok=True)
+            in_vid_name = f'gp_svr_{ts}.mp4'
+            (comfy_input_dir / in_vid_name).write_bytes((out_dir / raw_name).read_bytes())
+
+            scale_f = 1.5
+            up_w = max(256, min(1920, int(round((width * scale_f) / 16.0) * 16)))
+            up_h = max(256, min(1920, int(round((height * scale_f) / 16.0) * 16)))
+            svr_graph = _build_seedvr2_graph(
+                in_vid_name, up_w, up_h, fps, seed,
+                filename_prefix=f'genphoto/{mode_key}_svr2_{ts}',
+                interpolate=cfg['interpolate'],
+            )
+            svr_cid = uuid.uuid4().hex
+            svr_resp = comfy_post('/prompt', {'prompt': svr_graph, 'client_id': svr_cid}, timeout=30)
+            svr_pid = svr_resp['prompt_id']
+            svr_hist = None
+            while time.time() < deadline:
+                _check_cancelled(params)
+                elapsed = int(time.time() - t_start)
+                job_set(jid, status='generating', phase='generating',
+                        phase_label=f'Upscale SeedVR2 3B ({up_w}×{up_h})...',
+                        progress={'elapsed': elapsed, 'budget_s': budget_s, 'pct': 88, 'phase': f'SeedVR2 3B → {up_w}×{up_h}'})
+                h2 = comfy_get(f'/history/{svr_pid}', timeout=15)
+                if svr_pid in h2 and h2[svr_pid].get('outputs'):
+                    svr_hist = h2[svr_pid]
+                    break
+                st2 = h2.get(svr_pid, {}).get('status', {})
+                if st2.get('status_str') == 'error':
+                    raise RuntimeError('Błąd ComfyUI (SeedVR2): ' + str(st2.get('messages', []))[-1200:])
+                time.sleep(3)
+            try:
+                (comfy_input_dir / in_vid_name).unlink(missing_ok=True)
+            except Exception:
+                pass
+            if svr_hist is None:
+                raise RuntimeError('Timeout podczas upscale SeedVR2')
+            svr_vids = svr_hist['outputs'].get('save_video', {}).get('images', [])
+            if not svr_vids:
+                raise RuntimeError('ComfyUI nie zwróciło wideo po SeedVR2')
+            sv = svr_vids[0]
+            sv_src = COMFY_OUTPUTS / sv.get('subfolder', '') / sv['filename']
+            up_name = f'{mode_key}_{cfg["profile_key"]}_svr2_{ts}_s{seed}.mp4'
+            (out_dir / up_name).write_bytes(sv_src.read_bytes())
+            path = f'genphoto/{today}/{up_name}'
+            out_width, out_height = up_w, up_h
+
+        # Opcjonalne sklejenie z poprzednim klipem (Przedłuż klip)
+        result_paths = [path]
+        parent_vid = (params.get('parent_video_path') or '').strip()
+        if parent_vid and params.get('concat_parent', True):
+            ext_name = f'{mode_key}_extended_{ts}_s{seed}.mp4'
+            ext_dest = out_dir / ext_name
+            if _concat_video_clips(parent_vid, path, ext_dest):
+                result_paths = [f'genphoto/{today}/{ext_name}', path]
+
         total_dur_s = round(time.time() - t_start, 1)
 
         # Kalibracja video_perf z realnych czasów etapów CFG=1 bez NAG (znormalizowana do 832x480x81)
@@ -3699,10 +4010,12 @@ def wan_video_generate_thread(params, jid):
             'steps': steps,
             'stages': cfg['stages'],
             'use_nag': cfg['use_nag'],
+            'upscale_seedvr2': use_seedvr2,
             'interpolate': cfg['interpolate'],
             'crf': VIDEO_H264_CRF,
             'extra_loras': extra_loras,
             'duration_gen_s': total_dur_s,
+            'parent_video_path': parent_vid or None,
         }
         with _db_lock:
             with db() as con:
@@ -3710,8 +4023,8 @@ def wan_video_generate_thread(params, jid):
                     'INSERT INTO generations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (gid, int(time.time()), params.get('description', ''),
                      params['positive'], negative, f'{mode["db_model"]}:{cfg["model_key"]}',
-                     cfg['sampler'], cfg['scheduler'], steps, db_cfg, width, height,
-                     seed, 1, 'wanvideo', json.dumps([path]))
+                     cfg['sampler'], cfg['scheduler'], steps, db_cfg, out_width, out_height,
+                     seed, 1, 'wanvideo', json.dumps(result_paths))
                 )
                 con.execute(
                     'INSERT OR REPLACE INTO video_meta VALUES (?,?,?,?,?,?,?,?,?)',
@@ -3719,7 +4032,7 @@ def wan_video_generate_thread(params, jid):
                      length, float(out_fps), round(length / float(fps), 2),
                      json.dumps(meta_blob, ensure_ascii=False), int(time.time()))
                 )
-        job_finish(jid, status='done', images=[path], seed=seed, gen_id=gid)
+        job_finish(jid, status='done', images=result_paths, seed=seed, gen_id=gid)
     except JobCancelled as e:
         job_finish(jid, status='cancelled', error=str(e))
     except Exception as e:
@@ -4288,6 +4601,7 @@ class Handler(BaseHTTPRequestHandler):
                 'profiles': VIDEO_PROFILES,
                 'default_profile': DEFAULT_VIDEO_PROFILE,
                 'default_negative': WAN_DEFAULT_NEGATIVE,
+                'seedvr2_available': _seedvr2_available(),
                 'coordinator': coordinator_status(timeout=3),
             })
             return
@@ -4954,6 +5268,31 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 data = json.loads(body)
                 self._json(estimate_video_s(data))
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 400)
+            return
+
+        if self.path == '/api/video/extract-last-frame':
+            try:
+                data = json.loads(body)
+                rel = (data.get('path') or '').strip()
+                if not rel:
+                    self._json({'ok': False, 'error': 'Brak ścieżki wideo'}, 400); return
+                frame_path = _extract_last_frame(rel)
+                self._json({'ok': True, 'frame_path': frame_path})
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 400)
+            return
+
+        if self.path == '/api/video/vision-motion':
+            try:
+                data = json.loads(body)
+                prompt_txt = _local_vision_motion(
+                    image_b64=data.get('image_b64'),
+                    image_ref=data.get('image_ref'),
+                    hint=(data.get('hint') or '').strip(),
+                )
+                self._json({'ok': True, 'positive': prompt_txt})
             except Exception as e:
                 self._json({'ok': False, 'error': str(e)}, 400)
             return

@@ -1042,7 +1042,8 @@ select{resize:none;cursor:pointer}
     <div id="vid-profile-tabs" style="display:flex;gap:4px;flex-wrap:wrap">
       <button class="vid-preset-btn" data-profile="szkic" onclick="setVideoProfile('szkic')">&#9998; Szkic (4 kr.)</button>
       <button class="vid-preset-btn active" data-profile="wysoka" onclick="setVideoProfile('wysoka')">&#127916; Wysoka (Hybrid)</button>
-      <button class="vid-preset-btn" data-profile="maks480" onclick="setVideoProfile('maks480')">&#128142; Maks (30 kr. CFG)</button>
+      <button class="vid-preset-btn" data-profile="maks480" onclick="setVideoProfile('maks480')">&#128142; Maks 480p</button>
+      <button class="vid-preset-btn" data-profile="maks720" onclick="setVideoProfile('maks720')">&#128081; Maks 720p</button>
     </div>
     <div id="vid-profile-hint" style="font-size:.71rem;color:var(--muted);margin-top:5px;line-height:1.4"></div>
   </div>
@@ -1071,11 +1072,18 @@ select{resize:none;cursor:pointer}
     </div>
   </div>
 
-  <!-- Prompt + AI Prompt -->
+  <!-- Prompt + AI Prompt + Lokalny Vision-to-Motion -->
+  <div id="vid-extend-banner" style="display:none;margin-bottom:8px;padding:6px 9px;border-radius:8px;background:#1e1b4b;border:1px solid #4338ca;font-size:.73rem;color:#c7d2fe;justify-content:space-between;align-items:center;gap:6px">
+    <span id="vid-extend-text">Przedłużanie klipu (automatyczne sklejenie)</span>
+    <button type="button" onclick="clearVideoExtend()" style="background:none;border:none;color:#fca5a5;cursor:pointer;font-size:.85rem">&times;</button>
+  </div>
   <div style="margin-bottom:10px">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:4px;flex-wrap:wrap">
       <label style="font-size:.82rem;color:var(--muted)" id="vid-prompt-label">Opis ruchu</label>
-      <button type="button" id="vid-ai-prompt-btn" onclick="aiGenerateVideoPrompt()" class="vid-preset-btn" style="padding:3px 9px;font-size:.73rem">&#10024; AI Prompt (Wan)</button>
+      <div style="display:flex;gap:4px">
+        <button type="button" id="vid-vision-btn" onclick="visionMotionPrompt()" class="vid-preset-btn" style="padding:3px 8px;font-size:.72rem" title="Lokalny qwen2.5vl:7b bez cenzury">&#128065; Vision &#8594; Ruch</button>
+        <button type="button" id="vid-ai-prompt-btn" onclick="aiGenerateVideoPrompt()" class="vid-preset-btn" style="padding:3px 8px;font-size:.72rem">&#10024; AI Prompt (Wan)</button>
+      </div>
     </div>
     <textarea id="video-prompt" rows="3" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:8px;font-size:.85rem;resize:vertical"
       placeholder="Wpisz opis po polsku i kliknij AI Prompt, albo opisz scenę/ruch po angielsku pełnymi zdaniami..."></textarea>
@@ -1142,11 +1150,17 @@ select{resize:none;cursor:pointer}
       <div><label style="font-size:.7rem;color:var(--muted)">Scheduler</label><select id="video-scheduler" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.8rem"><option value="simple">simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option></select></div>
     </div>
     <div style="display:flex;flex-direction:column;gap:5px;margin-top:8px;font-size:.76rem;color:var(--text)">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer" id="vid-svr2-label">
+        <input type="checkbox" id="video-seedvr2" onchange="onVideoParamChange()"> Upscale SeedVR2 3B int8 (1,5&times; &#8594; 720p/1080p, RIFE po upscalingu)
+      </label>
       <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
         <input type="checkbox" id="video-rife" checked onchange="onVideoParamChange()"> Interpolacja RIFE (16 &#8594; 32 fps, wysoka jakość)
       </label>
       <label style="display:flex;align-items:center;gap:6px;cursor:pointer" id="vid-nag-label">
         <input type="checkbox" id="video-nag" onchange="onVideoParamChange()"> NAG (negatyw w etapach CFG=1 — uwaga: ~2&times; dłużej)
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="video-night-window"> Zaplanuj na okno nocne (01:00&#8211;06:00, domyślnie start od razu)
       </label>
     </div>
   </details>
@@ -1217,6 +1231,7 @@ select{resize:none;cursor:pointer}
     <div id="lb-nav">
       <button onclick="navLb(-1)">&#8592; Poprzednie</button>
       <button id="lb-dl" onclick="dlLb()">&#8595; Pobierz</button>
+      <button id="lb-animate" onclick="animateFromLb()" style="background:#7c3aed;border-color:#7c3aed;color:#fff">&#127916; Ożyw w wideo</button>
       <button onclick="editFromLb()" style="background:#059669;border-color:#059669;color:#fff">&#9999;&#65039; Edytuj</button>
       <button onclick="navLb(1)">Następne &#8594;</button>
     </div>
@@ -2201,6 +2216,8 @@ function updLb() {
   var isVideo = /\.mp4$/i.test(path);
   var imgEl = document.getElementById('lb-img');
   var vidEl = document.getElementById('lb-vid');
+  var animBtn = document.getElementById('lb-animate');
+  if (animBtn) animBtn.style.display = isVideo ? 'none' : '';
   if (isVideo) {
     imgEl.style.display = 'none'; imgEl.src = '';
     vidEl.style.display = ''; vidEl.src = '/img/' + path;
@@ -2298,13 +2315,21 @@ function loadHistory() {
       var editBtn = document.createElement('button'); editBtn.className='hist-btn';
       editBtn.textContent='✏ Edytuj';
       editBtn.onclick=(function(ps){return function(){ if(ps.length) openInEditor('/img/'+encodeURI(ps[0])); };})(paths);
+      var animHistBtn = null;
+      if (paths.length && !/\.mp4$/i.test(paths[0])) {
+        animHistBtn = document.createElement('button'); animHistBtn.className='hist-btn';
+        animHistBtn.textContent='🎬 Ożyw';
+        animHistBtn.onclick=(function(p0){return function(){ openInVideo(p0); };})(paths[0]);
+      }
       var delBtn = document.createElement('button'); delBtn.className='hist-btn del';
       delBtn.textContent='🗑 Usuń';
       delBtn.onclick=(function(id,el){return function(){deleteHist(id,el);};})(g.id,item);
       var pubBtn = document.createElement('button'); pubBtn.className='hist-btn pub';
       pubBtn.textContent='⚡ Opublikuj';
       pubBtn.onclick=(function(gen){return function(){publishGen(gen);};})(g);
-      actions.appendChild(infoBtn); actions.appendChild(btn); actions.appendChild(editBtn); actions.appendChild(delBtn); actions.appendChild(pubBtn);
+      actions.appendChild(infoBtn); actions.appendChild(btn); actions.appendChild(editBtn);
+      if (animHistBtn) actions.appendChild(animHistBtn);
+      actions.appendChild(delBtn); actions.appendChild(pubBtn);
 
       meta.appendChild(desc); meta.appendChild(tags); meta.appendChild(actions);
       item.appendChild(thumbsDiv); item.appendChild(meta);
@@ -3212,6 +3237,75 @@ var _vidPickTarget = 'start';
 var _vidLast       = null;
 var _vidActiveJid  = null;
 var _vidEstTimer   = null;
+var _vidExtend     = null;  // {parentPath, parentGenId}
+
+function animateFromLb() {
+  var p = _lbImgs[_lbIdx];
+  if (!p || /\.mp4$/i.test(p)) return;
+  closeLb();
+  openInVideo(p);
+}
+
+function openInVideo(relPath) {
+  if (!relPath) return;
+  clearVideoExtend();
+  switchView('video');
+  setVideoMode('wan_i2v');
+  _vidFrames.start = {ref: relPath};
+  _renderFramePreview('start');
+  toast('Załadowano zdjęcie jako klatkę startową I2V', 'ok');
+}
+
+function clearVideoExtend() {
+  _vidExtend = null;
+  var b = document.getElementById('vid-extend-banner');
+  if (b) b.style.display = 'none';
+}
+
+function extendVideoClip(vidPath, genId) {
+  toast('Wyciągam ostatnią klatkę klipu...', 'ok');
+  fetch('/api/video/extract-last-frame', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({path: vidPath})
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    if (!d.ok) return toast('Błąd: ' + (d.error || 'nie udało się wyciągnąć klatki'), 'err');
+    _vidExtend = {parentPath: vidPath, parentGenId: genId || null};
+    setVideoMode('wan_i2v');
+    _vidFrames.start = {ref: d.frame_path};
+    _renderFramePreview('start');
+    var b = document.getElementById('vid-extend-banner');
+    var t = document.getElementById('vid-extend-text');
+    if (b) b.style.display = 'flex';
+    if (t) t.textContent = 'Przedłużanie: ' + vidPath.split('/').pop() + ' (automatyczne sklejenie)';
+    toast('Ostatnia klatka załadowana — opisz dalszy ruch i kliknij Generuj', 'ok');
+  }).catch(function () { toast('Błąd połączenia', 'err'); });
+}
+
+function visionMotionPrompt() {
+  if (_vidMode === 'wan_t2v' || !_vidFrames.start) {
+    return toast('Wybierz najpierw klatkę startową (I2V)', 'err');
+  }
+  var btn = document.getElementById('vid-vision-btn');
+  var orig = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ qwen2.5vl...';
+  var el = document.getElementById('video-prompt');
+  var payload = {hint: el.value.trim()};
+  if (_vidFrames.start.b64) payload.image_b64 = _vidFrames.start.b64;
+  else                      payload.image_ref = _vidFrames.start.ref;
+  fetch('/api/video/vision-motion', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload)
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    btn.disabled = false; btn.textContent = orig;
+    if (!d.ok) return toast('Vision-to-Motion: ' + (d.error || 'błąd'), 'err');
+    if (d.positive) el.value = d.positive;
+    toast('Wygenerowano prompt ruchu lokalnym qwen2.5vl:7b', 'ok');
+    refreshVideoCoordStatus();
+  }).catch(function () {
+    btn.disabled = false; btn.textContent = orig;
+    toast('Błąd połączenia z lokalnym Vision', 'err');
+  });
+}
 
 var VIDEO_MODE_HINTS = {
   wan_i2v: 'Zdjęcie niesie kompozycję, światło i styl — model dokłada sam ruch. Proporcje dopasowują się automatycznie do klatki startowej.',
@@ -3265,6 +3359,13 @@ function loadVideoConfig() {
     if (negEl && !negEl.value.trim() && d.default_negative) {
       negEl.value = d.default_negative;
     }
+    var svrEl = document.getElementById('video-seedvr2');
+    var svrLbl = document.getElementById('vid-svr2-label');
+    if (svrEl) {
+      svrEl.disabled = !d.seedvr2_available;
+      if (!d.seedvr2_available) svrEl.checked = false;
+    }
+    if (svrLbl) svrLbl.style.opacity = d.seedvr2_available ? '1' : '0.45';
     _renderCoordStatus(d.coordinator);
     setVideoProfile(_vidProfile, true);
   }).catch(function () {});
@@ -3301,6 +3402,8 @@ function setVideoMode(mode) {
   document.getElementById('vid-end-box').style.display    = (mode === 'wan_flf') ? '' : 'none';
   document.getElementById('vid-prompt-label').textContent =
     (mode === 'wan_t2v') ? 'Opis sceny (Wan 2.2 T2V)' : 'Opis ruchu (Wan 2.2 I2V)';
+  var vbtn = document.getElementById('vid-vision-btn');
+  if (vbtn) vbtn.style.display = (mode === 'wan_t2v') ? 'none' : '';
   setVideoProfile(_vidProfile, true);
 }
 
@@ -3411,6 +3514,13 @@ function _collectVideoParams(profileOverride, seedOverride) {
     p.scheduler   = document.getElementById('video-scheduler').value || 'simple';
     p.interpolate = !!document.getElementById('video-rife').checked;
     p.use_nag     = !!(document.getElementById('video-nag') && document.getElementById('video-nag').checked);
+    p.upscale_seedvr2 = !!(document.getElementById('video-seedvr2') && document.getElementById('video-seedvr2').checked);
+    p.night_window    = !!(document.getElementById('video-night-window') && document.getElementById('video-night-window').checked);
+  }
+  if (_vidExtend && _vidExtend.parentPath) {
+    p.parent_video_path = _vidExtend.parentPath;
+    p.parent_gen_id     = _vidExtend.parentGenId;
+    p.concat_parent     = true;
   }
   if (_vidMode !== 'wan_t2v' && _vidFrames.start) {
     if (_vidFrames.start.b64) p.start_image_b64 = _vidFrames.start.b64;
@@ -3740,8 +3850,9 @@ function pollVideoGen(jid, btn, other, status, label, params) {
       document.getElementById('vid-prog-fill').style.width = '100%';
       document.getElementById('video-prog-pct').textContent = '100%';
       reset();
-      _vidLast = {seed: d.seed, profile: params.video_profile, params: params};
-      renderVideoResult(d.images || [], params.video_profile, d.seed);
+      _vidLast = {seed: d.seed, profile: params.video_profile, params: params, gen_id: d.gen_id};
+      clearVideoExtend();
+      renderVideoResult(d.images || [], params.video_profile, d.seed, d.gen_id);
       loadHistory();
     } else if (d.status === 'error' || d.status === 'cancelled') {
       reset();
@@ -3757,16 +3868,16 @@ function pollVideoGen(jid, btn, other, status, label, params) {
   });
 }
 
-function renderVideoResult(paths, profileKey, seed) {
+function renderVideoResult(paths, profileKey, seed, genId) {
   var results = document.getElementById('video-results');
   while (results.firstChild) results.removeChild(results.firstChild);
 
-  paths.forEach(function (path) {
+  paths.forEach(function (path, idx) {
     var wrap = document.createElement('div');
     wrap.style.cssText = 'position:relative;width:100%;max-width:620px';
     var vid = document.createElement('video');
     vid.src = '/img/' + encodeURI(path);
-    vid.controls = true; vid.autoplay = true; vid.loop = true; vid.muted = true;
+    vid.controls = true; vid.autoplay = (idx === 0); vid.loop = true; vid.muted = true;
     vid.style.cssText = 'width:100%;border-radius:10px;border:1px solid var(--border)';
     wrap.appendChild(vid);
 
@@ -3775,8 +3886,8 @@ function renderVideoResult(paths, profileKey, seed) {
 
     if (profileKey === 'szkic') {
       var fin = document.createElement('button');
-      fin.textContent = '🎬 Powtórz w profilu Wysoka (Hybrid, ten sam seed)';
-      fin.style.cssText = 'flex:2;background:linear-gradient(135deg,#7c3aed,#db2777);border:none;color:#fff;padding:8px;border-radius:8px;font-size:.8rem;font-weight:600;cursor:pointer';
+      fin.textContent = '🎬 Powtórz w Wysokiej (Hybrid)';
+      fin.style.cssText = 'flex:1.5;background:linear-gradient(135deg,#7c3aed,#db2777);border:none;color:#fff;padding:8px;border-radius:8px;font-size:.8rem;font-weight:600;cursor:pointer';
       fin.onclick = function () {
         document.getElementById('video-seed').value = seed;
         setVideoProfile('wysoka', true);
@@ -3784,6 +3895,12 @@ function renderVideoResult(paths, profileKey, seed) {
       };
       bar.appendChild(fin);
     }
+
+    var ext = document.createElement('button');
+    ext.textContent = '➕ Przedłuż klip';
+    ext.style.cssText = 'flex:1;background:#312e81;border:1px solid #4f46e5;color:#e0e7ff;padding:8px 10px;border-radius:8px;font-size:.8rem;font-weight:600;cursor:pointer';
+    ext.onclick = function () { extendVideoClip(path, genId); };
+    bar.appendChild(ext);
 
     var dl = document.createElement('a');
     dl.href = '/img/' + encodeURI(path);
@@ -3796,7 +3913,7 @@ function renderVideoResult(paths, profileKey, seed) {
 
     var meta = document.createElement('div');
     meta.style.cssText = 'font-size:.7rem;color:var(--muted);margin-top:5px;text-align:center';
-    meta.textContent = 'Profil: ' + profileKey + ' · seed ' + seed;
+    meta.textContent = (idx === 0 && paths.length > 1 ? 'Sklejony klip · ' : '') + 'Profil: ' + profileKey + ' · seed ' + seed;
     wrap.appendChild(meta);
 
     results.appendChild(wrap);
