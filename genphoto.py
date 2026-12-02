@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GenPhoto — AI photo generation studio (frontend for Stable Diffusion Forge)"""
 
-import base64, collections, hashlib, html, json, mimetypes, os, re, secrets, shutil, sqlite3
+import base64, collections, hashlib, html, json, math, mimetypes, os, re, secrets, shutil, sqlite3, struct
 import contextlib, threading, time, uuid
 from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -21,27 +21,115 @@ COMFY_OUTPUTS = Path(os.environ.get('GP_COMFY_OUTPUTS', '/home/bartek/comfyui/ou
 WAN_CLIP_NAME       = 'umt5_xxl_fp8_e4m3fn_scaled.safetensors'
 WAN_VAE_NAME        = 'Wan2.1_VAE.safetensors'
 
-# Wagi per rodzina modelu. Q4_K_S, nie Q3_K_M — poniżej Q4 model 14B traci przewagę
-# nad trzykrotnie mniejszym 5B w pełnej precyzji. Q4_K_S, nie Q4_K_M — ~1 GB mniej
-# na eksperta, co na 12 GB zostawia zapas dla umt5 i aktywacji. Eksperci high/low
-# ładują się sekwencyjnie, więc w VRAM jest jeden naraz — to ta rezerwa czyni Q4 wykonalnym.
-WAN_WEIGHTS = {
-    't2v': {
-        'unet_high': 'Wan2.2-T2V-A14B-HighNoise-Q4_K_S.gguf',
-        'unet_low':  'Wan2.2-T2V-A14B-LowNoise-Q4_K_S.gguf',
-        'lora_high': 'wan2.2_t2v_lightning_4steps_seko_v2_high_noise.safetensors',
-        'lora_low':  'wan2.2_t2v_lightning_4steps_seko_v2_low_noise.safetensors',
+# Oficjalny negatyw Wan 2.2 — działa przy CFG > 1 (Wysoka / Maks) oraz z NAG.
+WAN_DEFAULT_NEGATIVE = (
+    '色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，'
+    '最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，'
+    '画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，'
+    '杂乱的背景，三条腿，背景人很多，倒着走'
+)
+
+# Rejestr modeli wideo (skan dostępności na dysku, rozszerzalny o Q8_0 / FP8 aimdo / finetune'y).
+VIDEO_MODELS = {
+    'wan22_a14b_q4ks': {
+        'label': 'Wan 2.2 A14B (Q4_K_S GGUF)',
+        'family': 'wan22_moe',
+        'loader': 'gguf',
+        'te': WAN_CLIP_NAME,
+        'te_device': 'default',
+        'vae': WAN_VAE_NAME,
+        'distilled': False,
+        'fps': 16,
+        'max_frames': 121,
+        'allowed_profiles': ['szkic', 'wysoka', 'maks480'],
+        't2v': {
+            'unet_high': 'Wan2.2-T2V-A14B-HighNoise-Q4_K_S.gguf',
+            'unet_low':  'Wan2.2-T2V-A14B-LowNoise-Q4_K_S.gguf',
+            'lora_high': 'wan2.2_t2v_lightning_4steps_seko_v2_high_noise.safetensors',
+            'lora_low':  'wan2.2_t2v_lightning_4steps_seko_v2_low_noise.safetensors',
+        },
+        'i2v': {
+            'unet_high': 'Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf',
+            'unet_low':  'Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf',
+            'lora_high': 'wan2.2_i2v_lightning_4steps_seko_v1_high_noise.safetensors',
+            'lora_low':  'wan2.2_i2v_lightning_4steps_seko_v1_low_noise.safetensors',
+        },
     },
-    'i2v': {
-        'unet_high': 'Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf',
-        'unet_low':  'Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf',
-        'lora_high': 'wan2.2_i2v_lightning_4steps_seko_v1_high_noise.safetensors',
-        'lora_low':  'wan2.2_i2v_lightning_4steps_seko_v1_low_noise.safetensors',
+    'wan22_a14b_q6k': {
+        'label': 'Wan 2.2 A14B (Q6_K GGUF)',
+        'family': 'wan22_moe',
+        'loader': 'gguf',
+        'te': WAN_CLIP_NAME,
+        'te_device': 'default',
+        'vae': WAN_VAE_NAME,
+        'distilled': False,
+        'fps': 16,
+        'max_frames': 121,
+        'allowed_profiles': ['szkic', 'wysoka', 'maks480'],
+        't2v': {
+            'unet_high': 'Wan2.2-T2V-A14B-HighNoise-Q6_K.gguf',
+            'unet_low':  'Wan2.2-T2V-A14B-LowNoise-Q6_K.gguf',
+            'lora_high': 'wan2.2_t2v_lightning_4steps_seko_v2_high_noise.safetensors',
+            'lora_low':  'wan2.2_t2v_lightning_4steps_seko_v2_low_noise.safetensors',
+        },
+        'i2v': {
+            'unet_high': 'Wan2.2-I2V-A14B-HighNoise-Q6_K.gguf',
+            'unet_low':  'Wan2.2-I2V-A14B-LowNoise-Q6_K.gguf',
+            'lora_high': 'wan2.2_i2v_lightning_4steps_seko_v1_high_noise.safetensors',
+            'lora_low':  'wan2.2_i2v_lightning_4steps_seko_v1_low_noise.safetensors',
+        },
+    },
+    'wan22_a14b_q8': {
+        'label': 'Wan 2.2 A14B (Q8_0 GGUF — maks jakość)',
+        'family': 'wan22_moe',
+        'loader': 'gguf',
+        'te': WAN_CLIP_NAME,
+        'te_device': 'default',
+        'vae': WAN_VAE_NAME,
+        'distilled': False,
+        'fps': 16,
+        'max_frames': 121,
+        'allowed_profiles': ['szkic', 'wysoka', 'maks480'],
+        't2v': {
+            'unet_high': 'Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf',
+            'unet_low':  'Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf',
+            'lora_high': 'wan2.2_t2v_lightning_4steps_seko_v2_high_noise.safetensors',
+            'lora_low':  'wan2.2_t2v_lightning_4steps_seko_v2_low_noise.safetensors',
+        },
+        'i2v': {
+            'unet_high': 'Wan2.2-I2V-A14B-HighNoise-Q8_0.gguf',
+            'unet_low':  'Wan2.2-I2V-A14B-LowNoise-Q8_0.gguf',
+            'lora_high': 'wan2.2_i2v_lightning_4steps_seko_v1_high_noise.safetensors',
+            'lora_low':  'wan2.2_i2v_lightning_4steps_seko_v1_low_noise.safetensors',
+        },
+    },
+    'wan22_a14b_fp8': {
+        'label': 'Wan 2.2 A14B (FP8 scaled + aimdo DynamicVRAM)',
+        'family': 'wan22_moe',
+        'loader': 'unet',
+        'te': WAN_CLIP_NAME,
+        'te_device': 'default',
+        'vae': WAN_VAE_NAME,
+        'distilled': False,
+        'fps': 16,
+        'max_frames': 121,
+        'allowed_profiles': ['szkic', 'wysoka', 'maks480'],
+        't2v': {
+            'unet_high': 'wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors',
+            'unet_low':  'wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors',
+            'lora_high': 'wan2.2_t2v_lightning_4steps_seko_v2_high_noise.safetensors',
+            'lora_low':  'wan2.2_t2v_lightning_4steps_seko_v2_low_noise.safetensors',
+        },
+        'i2v': {
+            'unet_high': 'wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors',
+            'unet_low':  'wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors',
+            'lora_high': 'wan2.2_i2v_lightning_4steps_seko_v1_high_noise.safetensors',
+            'lora_low':  'wan2.2_i2v_lightning_4steps_seko_v1_low_noise.safetensors',
+        },
     },
 }
 
-# Awaryjny powrót do sprawdzonej konfiguracji, gdyby Q4_K_S okazał się za ciasny:
-# ustawić GP_WAN_FALLBACK_Q3=1 w .env.genphoto i zrestartować usługę.
+# Awaryjny powrót do Q3_K_M: ustawić GP_WAN_FALLBACK_Q3=1 w .env.genphoto.
 WAN_WEIGHTS_Q3_FALLBACK = {
     't2v': {
         'unet_high': 'Wan2.2-T2V-A14B-HighNoise-Q3_K_M.gguf',
@@ -52,14 +140,77 @@ WAN_WEIGHTS_Q3_FALLBACK = {
     'i2v': {
         'unet_high': 'Wan2.2-I2V-A14B-HighNoise-Q3_K_M.gguf',
         'unet_low':  'Wan2.2-I2V-A14B-LowNoise-Q3_K_M.gguf',
-        # Lightning I2V nie ma odpowiednika Q3-era — bez niej I2V trwa 20+ min,
-        # więc fallback zostawia LoRA z zestawu podstawowego.
         'lora_high': 'wan2.2_i2v_lightning_4steps_seko_v1_high_noise.safetensors',
         'lora_low':  'wan2.2_i2v_lightning_4steps_seko_v1_low_noise.safetensors',
     },
 }
 if os.environ.get('GP_WAN_FALLBACK_Q3') == '1':
-    WAN_WEIGHTS = WAN_WEIGHTS_Q3_FALLBACK
+    VIDEO_MODELS['wan22_a14b_q4ks']['t2v'] = WAN_WEIGHTS_Q3_FALLBACK['t2v']
+    VIDEO_MODELS['wan22_a14b_q4ks']['i2v'] = WAN_WEIGHTS_Q3_FALLBACK['i2v']
+
+DEFAULT_VIDEO_MODEL = os.environ.get('GP_DEFAULT_VIDEO_MODEL', 'wan22_a14b_q4ks')
+WAN_WEIGHTS = {
+    't2v': VIDEO_MODELS[DEFAULT_VIDEO_MODEL]['t2v'],
+    'i2v': VIDEO_MODELS[DEFAULT_VIDEO_MODEL]['i2v'],
+}
+
+# Profile jakości wideo (Szkic / Wysoka Hybrid 3-stage / Maks Non-Distilled).
+VIDEO_PROFILES = {
+    'szkic': {
+        'label': 'Szkic (4 kroki, szybki podgląd)',
+        'hint': 'Lightning 4 kroki (2 High + 2 Low), CFG=1, bez RIFE. Do sprawdzenia kadru i ruchu.',
+        'steps': 4,
+        'sampler': 'euler',
+        'scheduler': 'simple',
+        'shift_t2v': 5.0,
+        'shift_i2v': 5.0,
+        'cfg_high': 1.0,
+        'cfg_low': 1.0,
+        'default_res': '480p',
+        'interpolate': False,
+        'uses_accel_lora': True,
+        'supports_nag': True,
+        'min_steps': 2,
+        'max_steps': 12,
+    },
+    'wysoka': {
+        'label': 'Wysoka — Hybrid 3-etapowy (domyślny finał)',
+        'hint': 'Etap 1: High BEZ Lightning (CFG 3.5 — usuwa efekt slow-mo i włącza negatyw), Etap 2: High+Lightning, Etap 3: Low+Lightning + RIFE 32 fps.',
+        'steps': 8,
+        'sampler': 'euler',
+        'scheduler': 'simple',
+        'shift_t2v': 5.0,
+        'shift_i2v': 5.0,
+        'cfg_high': 3.5,
+        'cfg_low': 1.0,
+        'default_res': '720p',
+        'interpolate': True,
+        'uses_accel_lora': True,
+        'supports_nag': True,
+        'min_steps': 6,
+        'max_steps': 20,
+    },
+    'maks480': {
+        'label': 'Maks — Non-Distilled (bez Lightning, pełne CFG)',
+        'hint': 'Pełny MoE 30 kroków bez LoRA przyspieszających, pełne CFG (4.0/3.0 T2V, 3.5/3.5 I2V), prawdziwy negatyw, RIFE 32 fps. Maksymalna jakość twarzy i ruchu.',
+        'steps': 30,
+        'sampler': 'euler',
+        'scheduler': 'simple',
+        'shift_t2v': 8.0,
+        'shift_i2v': 5.0,
+        'cfg_high': 4.0,
+        'cfg_low': 3.0,
+        'cfg_i2v_high': 3.5,
+        'cfg_i2v_low': 3.5,
+        'default_res': '480p',
+        'interpolate': True,
+        'uses_accel_lora': False,
+        'supports_nag': False,
+        'min_steps': 12,
+        'max_steps': 50,
+    },
+}
+DEFAULT_VIDEO_PROFILE = 'wysoka'
 
 KREA2_URL    = os.environ.get('GP_KREA2_URL', 'http://localhost:7870').rstrip('/')
 DEEPSEEK_KEY   = os.environ.get('GP_DEEPSEEK_KEY', '')
@@ -125,6 +276,29 @@ with db() as _c:
         model_name TEXT PRIMARY KEY,
         sampler TEXT, scheduler TEXT, steps INTEGER, cfg REAL,
         width INTEGER, height INTEGER, source TEXT, updated_ts INTEGER
+    )''')
+    # Osobna tabela metadanych wideo — NIE zmieniamy schematu `generations`
+    # (10 pozycyjnych INSERT INTO generations VALUES (16x?)).
+    _c.execute('''CREATE TABLE IF NOT EXISTS video_meta (
+        gen_id TEXT PRIMARY KEY,
+        parent_gen_id TEXT,
+        model_key TEXT,
+        profile TEXT,
+        frames INTEGER,
+        fps REAL,
+        duration_s REAL,
+        meta_json TEXT,
+        ts INTEGER
+    )''')
+    # Kalibracja czasu kroku wideo (EMA) per model / klasa rozdzielczości / tryb CFG.
+    _c.execute('''CREATE TABLE IF NOT EXISTS video_perf (
+        model_key TEXT,
+        res_class TEXT,
+        cfg_mode TEXT,
+        ema_s_per_step REAL,
+        n INTEGER,
+        ts INTEGER,
+        PRIMARY KEY (model_key, res_class, cfg_mode)
     )''')
 
 # ── Sessions ──────────────────────────────────────────────────────────────────
@@ -390,7 +564,8 @@ def _job_budget_s(kind, params):
     if kind == 'krea2_batch':
         return 2400
     if kind == 'wanvideo':
-        return 2400
+        est_info = estimate_video_s(params)
+        return est_info['budget_s']
     if kind == 'batch_all':
         return 4200
     # forge (txt2img / img2img / edit / portrait / pose)
@@ -436,6 +611,8 @@ class GpuLease:
         self._io_lock = threading.Lock()
         self._hb_stop = threading.Event()
         self._hb_thread = None
+        self.lost = threading.Event()
+        self.lost_reason = ''
 
     def _close_raw(self):
         try:
@@ -453,16 +630,30 @@ class GpuLease:
 
     def _heartbeat_loop(self):
         while not self._hb_stop.wait(GPU_HEARTBEAT_S):
+            if self._hb_stop.is_set():
+                return
             with self._io_lock:
+                if self._hb_stop.is_set():
+                    return
                 if not self.sock or not self.rfile:
+                    self.lost_reason = 'socket_closed'
+                    self.lost.set()
+                    metric('lease_lost', lease_id=self.lease_id, reason=self.lost_reason)
                     return
                 try:
                     self.sock.settimeout(15)
                     self.sock.sendall(b'PING\n')
                     resp = self.rfile.readline(64).decode('utf-8', errors='replace').strip()
                     if resp != 'PONG':
+                        self.lost_reason = f'unexpected_resp:{resp or "eof"}'
+                        self.lost.set()
+                        metric('lease_lost', lease_id=self.lease_id, reason=self.lost_reason)
                         return
-                except Exception:
+                except Exception as exc:
+                    if not self._hb_stop.is_set():
+                        self.lost_reason = f'ping_error:{str(exc)[:120]}'
+                        self.lost.set()
+                        metric('lease_lost', lease_id=self.lease_id, reason=self.lost_reason)
                     return
 
     def acquire(self, job_id, service, budget_s, on_state=None, cancel_evt=None, max_wait_s=GPU_LEASE_WAIT_MAX_S):
@@ -600,25 +791,7 @@ def _validate_gpu_job(kind, backend, params):
         return f'Nieznany backend: {backend}'
 
     if kind == 'wanvideo':
-        mode_key = params.get('video_mode') or DEFAULT_VIDEO_MODE
-        mode = VIDEO_MODES.get(mode_key)
-        if not mode:
-            return f'Nieznany tryb wideo: {mode_key}'
-        w = WAN_WEIGHTS[mode['family']]
-        missing = []
-        for fn, dirs in (
-            (WAN_CLIP_NAME, ('text_encoders', 'clip')),
-            (WAN_VAE_NAME, ('vae',)),
-            (w['unet_high'], ('unet', 'diffusion_models')),
-            (w['unet_low'], ('unet', 'diffusion_models')),
-            (w['lora_high'], ('loras',)),
-            (w['lora_low'], ('loras',)),
-        ):
-            if not any((COMFY_MODELS_DIR / d / fn).exists() for d in dirs):
-                missing.append(fn)
-        if missing:
-            return 'Brak plików modelu WAN na dysku: ' + ', '.join(missing)
-        return None
+        return _validate_video_params(params)
 
     if kind == 'krea2_batch':
         _refresh_models_once()
@@ -767,12 +940,14 @@ def _execute_gpu_job(rec):
     params['_cancel_evt'] = cancel_evt
 
     budget_s = _job_budget_s(kind, params)
+    params['_budget_s'] = budget_s
     lease = GpuLease()
     lease_acquired = False
     abort = False
     final_status = 'error'
     final_error = None
     tj = time.time()
+    job_set(jid, budget_s=budget_s)
 
     def _on_state(phase, detail=''):
         label = PHASE_LABELS.get(phase, phase)
@@ -853,6 +1028,21 @@ def _execute_gpu_job(rec):
                 lease.stop_backend()
                 worker_done.wait(timeout=15)
                 raise JobCancelled('Zadanie anulowane przez użytkownika')
+            if lease.lost.is_set():
+                abort = True
+                if backend in ('zimage', 'flux', 'wanvideo'):
+                    try:
+                        comfy_post('/interrupt', {}, timeout=5)
+                    except Exception:
+                        pass
+                elif backend == 'forge':
+                    try:
+                        forge_post('/sdapi/v1/interrupt', {}, timeout=5)
+                    except Exception:
+                        pass
+                lease.stop_backend()
+                worker_done.wait(timeout=15)
+                raise RuntimeError(f'Utracono dzierżawę GPU (heartbeat): {lease.lost_reason or "brak odpowiedzi"}')
             if time.monotonic() >= deadline:
                 abort = True
                 metric('watchdog_fire', backend=backend, kind=kind, budget_s=budget_s)
@@ -2608,95 +2798,562 @@ def flux_generate_thread(params, jid):
         job_finish(jid, status='error', images=paths, seed=seed, error=str(e))
 
 
-def _wan_common_loaders(family, positive, negative, extra_lora_high=None, extra_lora_low=None):
-    """Loadery, łańcuch LoRA i enkoder tekstu — wspólne dla wszystkich trybów WAN 2.2.
+# ── Wideo (Wan 2.2 A14B MoE): klasyfikator LoRA, estymacja, walidacja, grafy ──
 
-    UNETLoader zamieniony na UnetLoaderGGUF (kwantyzacja zamiast fp8_scaled — mniejszy
-    footprint VRAM). extra_lora_high/extra_lora_low: opcjonalne dodatkowe LoRA (np. efekt
-    ruchu z Civitai), dołączane w łańcuchu ZA akceleracyjną — każdy WAN 2.2 LoRA wymaga
-    osobnego pliku dla eksperta high i low noise.
+_wan_lora_meta_cache = {}
+_wan_lora_meta_lock = threading.Lock()
+_WAN_LORA_PAIR_RE = re.compile(r'(?i)(?:[_-]|^)(high|low)(?:_noise)?(?=[_.-]|$)|(?:[_-])(HN|LN)(?=[_.-]|$)')
 
-    Zwraca (graph, model_high_ref, model_low_ref)."""
-    w = WAN_WEIGHTS[family]
+
+def _classify_safetensors_lora(path_obj):
+    """Bezpieczna klasyfikacja pliku LoRA po nagłówku safetensors (bez ładowania wag).
+    Zwraca 'wan14b' | 'other' | 'broken'. Chroni przed uszkodzonymi plikami i symlinkami."""
+    try:
+        st = path_obj.stat()
+    except OSError:
+        return 'broken'
+    key = (str(path_obj), st.st_mtime_ns, st.st_size)
+    with _wan_lora_meta_lock:
+        hit = _wan_lora_meta_cache.get(key)
+        if hit is not None:
+            return hit
+    family = 'other'
+    try:
+        if st.st_size < 16:
+            family = 'broken'
+        else:
+            with open(path_obj, 'rb') as fh:
+                hdr_len = struct.unpack('<Q', fh.read(8))[0]
+                if hdr_len <= 0 or hdr_len > 16 * 1024 * 1024 or hdr_len > st.st_size:
+                    family = 'broken'
+                else:
+                    hdr = json.loads(fh.read(hdr_len).decode('utf-8'))
+            if isinstance(hdr, dict):
+                for k, v in hdr.items():
+                    if k == '__metadata__' or not isinstance(v, dict):
+                        continue
+                    kl = k.lower()
+                    shape = v.get('shape') or []
+                    # Wan 2.2 14B ma ukryty wymiar 5120 w blokach atencji (blocks.0..39)
+                    if 5120 in shape and ('blocks.' in kl or 'blocks_' in kl) and ('attn' in kl or 'ffn' in kl):
+                        family = 'wan14b'
+                        break
+    except Exception:
+        family = 'broken'
+    with _wan_lora_meta_lock:
+        if len(_wan_lora_meta_cache) > 512:
+            _wan_lora_meta_cache.clear()
+        _wan_lora_meta_cache[key] = family
+    return family
+
+
+def _lora_role_and_stem(filename):
+    """Rozpoznaj rolę pliku LoRA ('high' | 'low' | 'both') i znormalizowany klucz pary."""
+    lo = filename.lower()
+    is_high = bool(re.search(r'(?:^|[_\-.])(high(?:_?noise)?|hn)(?:[_\-.]|$)', lo))
+    is_low  = bool(re.search(r'(?:^|[_\-.])(low(?:_?noise)?|ln)(?:[_\-.]|$)', lo))
+    if is_high and not is_low:
+        role = 'high'
+    elif is_low and not is_high:
+        role = 'low'
+    else:
+        role = 'both'
+    norm = re.sub(r'(?i)(?:^|[_\-.])(high(?:_?noise)?|low(?:_?noise)?|hn|ln)(?=[_\-.]|$)', '', Path(filename).stem)
+    norm = re.sub(r'[_\-.]+', '_', norm).strip('_').lower()
+    return role, norm
+
+
+def list_video_loras():
+    """Lista bezpiecznych LoRA dla Wan 2.2 14B z auto-parowaniem High/Low."""
+    items = []
+    try:
+        entries = sorted(LORAS_DIR.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+    by_norm = {}
+    for p in entries:
+        if p.name.startswith('put_') or p.suffix.lower() != '.safetensors':
+            continue
+        if re.search(r'lightning|lightx2v', p.name, re.I):
+            continue
+        fam = _classify_safetensors_lora(p)
+        if fam != 'wan14b':
+            continue
+        role, norm = _lora_role_and_stem(p.name)
+        i2v_only = bool(re.search(r'(?:^|[_\-.])i2v(?:[_\-.]|$)', p.name, re.I))
+        rec = {
+            'name': p.name,
+            'role': role,
+            'i2v_only': i2v_only,
+            'pair': None,
+            '_norm': norm,
+        }
+        items.append(rec)
+        if norm and role in ('high', 'low'):
+            by_norm.setdefault(norm, {})[role] = p.name
+    for rec in items:
+        norm = rec.pop('_norm', '')
+        pair_map = by_norm.get(norm)
+        if pair_map:
+            if rec['role'] == 'high' and 'low' in pair_map:
+                rec['pair'] = pair_map['low']
+            elif rec['role'] == 'low' and 'high' in pair_map:
+                rec['pair'] = pair_map['high']
+    return items
+
+
+def _comfy_file_exists(filename, subdirs):
+    return any((COMFY_MODELS_DIR / d / filename).exists() for d in subdirs)
+
+
+def _video_model_availability(model_key):
+    m = VIDEO_MODELS.get(model_key)
+    if not m:
+        return False, ['nieznany model']
+    missing = []
+    if not _comfy_file_exists(m['te'], ('text_encoders', 'clip')):
+        missing.append(m['te'])
+    if not _comfy_file_exists(m['vae'], ('vae',)):
+        missing.append(m['vae'])
+    for fam in ('t2v', 'i2v'):
+        w = m.get(fam) or {}
+        for k in ('unet_high', 'unet_low'):
+            fn = w.get(k)
+            if fn and not _comfy_file_exists(fn, ('unet', 'diffusion_models')):
+                missing.append(fn)
+    return len(missing) == 0, missing
+
+
+def get_video_models_info():
+    out = []
+    for k, m in VIDEO_MODELS.items():
+        avail, missing = _video_model_availability(k)
+        out.append({
+            'key': k,
+            'label': m['label'],
+            'loader': m['loader'],
+            'distilled': m['distilled'],
+            'fps': m['fps'],
+            'max_frames': m['max_frames'],
+            'allowed_profiles': list(m['allowed_profiles']),
+            'available': avail,
+            'missing': missing,
+        })
+    return out
+
+
+def _wan_boundary_step(total_steps, family, shift):
+    """Oficjalna granica przejścia High->Low dla Wan 2.2 przy schedulerze `simple`."""
+    b = 0.900 if family == 'i2v' else 0.875
+    s = max(1.0, float(shift))
+    denom = s - (s - 1.0) * b
+    if denom <= 0:
+        return max(1, total_steps // 2)
+    step = math.ceil(total_steps * (1.0 - b / denom))
+    return max(1, min(total_steps - 1, step))
+
+
+def _resolve_video_config(params):
+    """Rozwiązuje model, tryb, profil, etapy samplerów i parametry z fallbackiem dla starych wywołań."""
+    mode_key = params.get('video_mode') or DEFAULT_VIDEO_MODE
+    mode = VIDEO_MODES.get(mode_key)
+    if not mode:
+        raise ValueError(f'Nieznany tryb wideo: {mode_key}')
+    family = mode['family']
+
+    model_key = params.get('video_model') or DEFAULT_VIDEO_MODEL
+    if model_key not in VIDEO_MODELS:
+        raise ValueError(f'Nieznany model wideo: {model_key}')
+    model_cfg = VIDEO_MODELS[model_key]
+
+    profile_key = params.get('video_profile') or ''
+    if not profile_key:
+        # Wsteczna kompatybilność ze starym UI (quality / steps)
+        old_steps = int(params.get('steps', 8) or 8)
+        profile_key = 'szkic' if old_steps <= 4 else 'wysoka'
+    if profile_key not in VIDEO_PROFILES:
+        raise ValueError(f'Nieznany profil jakości: {profile_key}')
+    prof = VIDEO_PROFILES[profile_key]
+
+    steps = int(params.get('steps') or prof['steps'])
+    steps = max(prof['min_steps'], min(prof['max_steps'], steps))
+
+    sampler = (params.get('sampler') or prof['sampler']).strip()
+    if sampler not in ('euler', 'uni_pc', 'dpmpp_2m', 'lcm'):
+        sampler = prof['sampler']
+    scheduler = (params.get('scheduler') or prof['scheduler']).strip()
+    if scheduler not in ('simple', 'beta', 'sgm_uniform', 'normal'):
+        scheduler = prof['scheduler']
+
+    default_shift = prof['shift_i2v'] if family == 'i2v' else prof['shift_t2v']
+    shift = float(params.get('shift') if params.get('shift') not in (None, '') else default_shift)
+    shift = max(1.0, min(15.0, shift))
+
+    default_cfg_h = prof.get('cfg_i2v_high', prof['cfg_high']) if family == 'i2v' else prof['cfg_high']
+    default_cfg_l = prof.get('cfg_i2v_low', prof['cfg_low']) if family == 'i2v' else prof['cfg_low']
+    cfg_high = float(params.get('cfg_high') if params.get('cfg_high') not in (None, '') else default_cfg_h)
+    cfg_low  = float(params.get('cfg_low')  if params.get('cfg_low')  not in (None, '') else default_cfg_l)
+    cfg_high = max(1.0, min(10.0, cfg_high))
+    cfg_low  = max(1.0, min(10.0, cfg_low))
+
+    use_nag = bool(params.get('use_nag')) and prof['supports_nag']
+    nag_scale = max(1.0, min(20.0, float(params.get('nag_scale') or 8.0)))
+    nag_alpha = max(0.05, min(1.0, float(params.get('nag_alpha') or 0.25)))
+    nag_tau   = max(1.0, min(10.0, float(params.get('nag_tau') or 2.5)))
+
+    if profile_key == 'szkic':
+        b = max(1, steps // 2)
+        stages = [
+            {'expert': 'high', 'accel': True, 'cfg': 1.0, 'nag': use_nag,
+             'start': 0, 'end': b, 'label': 'Etap 1/2: High + Lightning'},
+            {'expert': 'low', 'accel': True, 'cfg': 1.0, 'nag': use_nag,
+             'start': b, 'end': steps, 'label': 'Etap 2/2: Low + Lightning'},
+        ]
+    elif profile_key == 'wysoka':
+        # 3-stage Hybrid: etap 1 bez Lightning (CFG > 1) usuwa slow-mo i włącza negatyw
+        s1 = max(1, min(2, steps // 4))
+        s2 = max(s1 + 1, steps // 2)
+        stages = [
+            {'expert': 'high', 'accel': False, 'cfg': max(1.5, cfg_high), 'nag': False,
+             'start': 0, 'end': s1, 'label': f'Etap 1/3: High bez LoRA (CFG {max(1.5, cfg_high):.1f})'},
+            {'expert': 'high', 'accel': True, 'cfg': 1.0, 'nag': use_nag,
+             'start': s1, 'end': s2, 'label': 'Etap 2/3: High + Lightning'},
+            {'expert': 'low', 'accel': True, 'cfg': 1.0, 'nag': use_nag,
+             'start': s2, 'end': steps, 'label': 'Etap 3/3: Low + Lightning'},
+        ]
+    else:
+        # maks480: pełny MoE non-distilled bez LoRA przyspieszających
+        b = _wan_boundary_step(steps, family, shift)
+        stages = [
+            {'expert': 'high', 'accel': False, 'cfg': cfg_high, 'nag': False,
+             'start': 0, 'end': b, 'label': f'Etap 1/2: High non-distilled (CFG {cfg_high:.1f})'},
+            {'expert': 'low', 'accel': False, 'cfg': cfg_low, 'nag': False,
+             'start': b, 'end': steps, 'label': f'Etap 2/2: Low non-distilled (CFG {cfg_low:.1f})'},
+        ]
+
+    width  = int(params.get('width', 832) or 832)
+    height = int(params.get('height', 480) or 480)
+    fps    = int(params.get('fps', model_cfg['fps']) or model_cfg['fps'])
+    raw_len = int(params.get('length', 81) or 81)
+    length = max(1, ((raw_len - 1) // 4) * 4 + 1)
+    interpolate = bool(params.get('interpolate')) if 'interpolate' in params else prof['interpolate']
+
+    return {
+        'mode_key': mode_key, 'mode': mode, 'family': family,
+        'model_key': model_key, 'model_cfg': model_cfg,
+        'profile_key': profile_key, 'profile': prof,
+        'steps': steps, 'sampler': sampler, 'scheduler': scheduler, 'shift': shift,
+        'cfg_high': cfg_high, 'cfg_low': cfg_low,
+        'use_nag': use_nag, 'nag_scale': nag_scale, 'nag_alpha': nag_alpha, 'nag_tau': nag_tau,
+        'stages': stages,
+        'width': width, 'height': height, 'fps': fps, 'length': length,
+        'interpolate': interpolate,
+    }
+
+
+def _video_perf_lookup(model_key, res_class, cfg_mode):
+    try:
+        with _db_lock:
+            with db() as con:
+                row = con.execute(
+                    'SELECT ema_s_per_step, n FROM video_perf WHERE model_key=? AND res_class=? AND cfg_mode=?',
+                    (model_key, res_class, cfg_mode)
+                ).fetchone()
+                if row and row['ema_s_per_step'] and row['ema_s_per_step'] > 1:
+                    return float(row['ema_s_per_step'])
+    except Exception:
+        pass
+    return None
+
+
+def _video_perf_update(model_key, res_class, cfg_mode, s_per_step):
+    if not s_per_step or s_per_step <= 1 or s_per_step > 3600:
+        return
+    try:
+        with _db_lock:
+            with db() as con:
+                row = con.execute(
+                    'SELECT ema_s_per_step, n FROM video_perf WHERE model_key=? AND res_class=? AND cfg_mode=?',
+                    (model_key, res_class, cfg_mode)
+                ).fetchone()
+                if row:
+                    ema = 0.3 * float(s_per_step) + 0.7 * float(row['ema_s_per_step'])
+                    n = int(row['n']) + 1
+                else:
+                    ema = float(s_per_step)
+                    n = 1
+                con.execute(
+                    'INSERT OR REPLACE INTO video_perf VALUES (?,?,?,?,?,?)',
+                    (model_key, res_class, cfg_mode, round(ema, 2), n, int(time.time()))
+                )
+    except Exception:
+        pass
+
+
+def estimate_video_s(params):
+    """Szacuje czas generacji i budżet dzierżawy GPU dla parametrów wideo (spójne z UI i walidacją)."""
+    try:
+        cfg = _resolve_video_config(params)
+    except Exception as exc:
+        return {'ok': False, 'error': str(exc), 'est_s': 2400, 'budget_s': 2400}
+
+    w, h, length = cfg['width'], cfg['height'], cfg['length']
+    px = w * h
+    res_class = '720p' if px >= 650000 else '480p'
+    l_lat = (length - 1) // 4 + 1
+    # Punkt odniesienia zmierzony 2026-12-02 na s144: 65 s/krok @ 832x480x81 (L_lat=21), CFG=1
+    scale = ((px * l_lat) / float(832 * 480 * 21)) ** 1.25
+    base_calib = _video_perf_lookup(cfg['model_key'], res_class, 'cfg1')
+    base_step_s = (base_calib if base_calib is not None else 65.0) * scale
+
+    sampling_s = 0.0
+    for st in cfg['stages']:
+        n_st = max(0, st['end'] - st['start'])
+        # W ComfyUI 0.43 NAGuidance wywołuje disable_model_cfg1_optimization() -> pełne 2x jak CFG>1
+        mult = 2.0 if (st['cfg'] > 1.0 or st.get('nag')) else 1.0
+        sampling_s += n_st * base_step_s * mult
+
+    n_experts = len({st['expert'] for st in cfg['stages']})
+    vae_s = 45.0 * max(0.5, px / float(832 * 480)) * max(0.5, length / 81.0)
+    rife_s = (45.0 * max(0.5, px / float(832 * 480)) * max(0.5, length / 81.0)) if cfg['interpolate'] else 0.0
+    # Start backendu + TE na GPU + ładowanie ekspertów
+    overhead_s = 120.0 + 75.0 * n_experts
+
+    est_s = int(math.ceil(overhead_s + sampling_s + vae_s + rife_s))
+    raw_budget = int(math.ceil(est_s * 1.4 + 300))
+    max_budget = 14100  # < V2_MAX_BUDGET_S (14400) minus 240s marginesu lease
+    exceeds = raw_budget > max_budget
+    budget_s = min(max_budget, max(900, raw_budget))
+    warning = ''
+    if est_s >= 900:
+        mins = max(1, round(est_s / 60))
+        warning = (
+            f'Szacowany czas ~{mins} min (budżet {round(budget_s / 60)} min). '
+            'W tym czasie GPU będzie zajęte — ai-system/pi/hermes dostaną BUSY, '
+            'a embedding wróci automatycznie po zakończeniu lub anulowaniu.'
+        )
+    return {
+        'ok': not exceeds,
+        'error': (
+            f'Szacowany czas (~{est_s / 3600:.1f} h z marginesem > 4 h) przekracza limit koordynatora GPU. '
+            'Zmniejsz liczbę kroków, długość lub rozdzielczość.'
+        ) if exceeds else None,
+        'est_s': est_s,
+        'budget_s': budget_s,
+        'warning': warning,
+        'res_class': res_class,
+        'profile': cfg['profile_key'],
+        'model': cfg['model_key'],
+    }
+
+
+def _normalize_video_loras(params):
+    """Zbiera listę dodatkowych LoRA (do 3 slotów) z nowego i starego formatu parametrów."""
+    out = []
+    raw_list = params.get('extra_loras')
+    if isinstance(raw_list, list):
+        for item in raw_list[:3]:
+            if not isinstance(item, dict):
+                continue
+            nh = (item.get('name_high') or '').strip()
+            nl = (item.get('name_low') or '').strip()
+            if not nh and not nl:
+                continue
+            sh = float(item.get('strength_high', item.get('strength', 1.0)) or 1.0)
+            sl = float(item.get('strength_low', item.get('strength', 1.0)) or 1.0)
+            out.append({'name_high': nh, 'name_low': nl, 'strength_high': sh, 'strength_low': sl})
+        return out
+    # Wsteczna kompatybilność: extra_lora_high / extra_lora_low
+    eh = params.get('extra_lora_high') or {}
+    el = params.get('extra_lora_low') or {}
+    nh = (eh.get('name') or '').strip() if isinstance(eh, dict) else ''
+    nl = (el.get('name') or '').strip() if isinstance(el, dict) else ''
+    if nh or nl:
+        out.append({
+            'name_high': nh,
+            'name_low': nl,
+            'strength_high': float(eh.get('strength', 1.0) or 1.0) if isinstance(eh, dict) else 1.0,
+            'strength_low':  float(el.get('strength', 1.0) or 1.0) if isinstance(el, dict) else 1.0,
+        })
+    return out
+
+
+def _validate_video_params(params):
+    """Pełna walidacja zadania wideo PRZED kolejką i PRZED dotknięciem GPU (HTTP 400)."""
+    try:
+        cfg = _resolve_video_config(params)
+    except ValueError as exc:
+        return str(exc)
+
+    model_cfg = cfg['model_cfg']
+    if cfg['profile_key'] not in model_cfg['allowed_profiles']:
+        return f'Profil {cfg["profile_key"]!r} nie jest dozwolony dla modelu {cfg["model_key"]!r}.'
+
+    w_files = model_cfg[cfg['family']]
+    missing = []
+    if not _comfy_file_exists(model_cfg['te'], ('text_encoders', 'clip')):
+        missing.append(model_cfg['te'])
+    if not _comfy_file_exists(model_cfg['vae'], ('vae',)):
+        missing.append(model_cfg['vae'])
+    for k in ('unet_high', 'unet_low'):
+        if not _comfy_file_exists(w_files[k], ('unet', 'diffusion_models')):
+            missing.append(w_files[k])
+    if any(st['accel'] for st in cfg['stages']):
+        for k in ('lora_high', 'lora_low'):
+            if not _comfy_file_exists(w_files[k], ('loras',)):
+                missing.append(w_files[k])
+    if missing:
+        return 'Brak plików modelu wideo na dysku: ' + ', '.join(missing)
+
+    w, h = cfg['width'], cfg['height']
+    if w < 256 or h < 256 or w > 1536 or h > 1536:
+        return f'Wymiary {w}×{h} poza zakresem (256..1536).'
+    if w % 16 != 0 or h % 16 != 0:
+        return f'Wymiary {w}×{h} muszą być wielokrotnością 16.'
+    if cfg['length'] > model_cfg['max_frames']:
+        return f'Liczba klatek ({cfg["length"]}) przekracza limit modelu ({model_cfg["max_frames"]}).'
+
+    # Walidacja dodatkowych LoRA (czy istnieją i są Wan 14B)
+    for slot in _normalize_video_loras(params):
+        for fn in (slot['name_high'], slot['name_low']):
+            if not fn:
+                continue
+            p = LORAS_DIR / fn
+            if not p.exists():
+                return f'Brak pliku LoRA: {fn}'
+            fam = _classify_safetensors_lora(p)
+            if fam != 'wan14b':
+                return f'Plik LoRA {fn} nie pasuje do Wan 2.2 14B (klasyfikacja: {fam}).'
+
+    est = estimate_video_s(params)
+    if not est['ok']:
+        return est['error']
+    return None
+
+
+def _wan_build_loaders(cfg, positive, negative, extra_loras):
+    """Loadery TE (GPU), VAE, UNet (GGUF lub natywny fp8 aimdo) oraz gałęzie bazowe i Lightning."""
+    m = cfg['model_cfg']
+    w = m[cfg['family']]
+    use_unet = (m['loader'] == 'unet')
+    need_high = any(st['expert'] == 'high' for st in cfg['stages'])
+    need_low  = any(st['expert'] == 'low'  for st in cfg['stages'])
+    need_high_base  = any(st['expert'] == 'high' and not st['accel'] for st in cfg['stages'])
+    need_high_accel = any(st['expert'] == 'high' and st['accel']     for st in cfg['stages'])
+    need_low_base   = any(st['expert'] == 'low'  and not st['accel'] for st in cfg['stages'])
+    need_low_accel  = any(st['expert'] == 'low'  and st['accel']     for st in cfg['stages'])
+
     graph = {
         'clip_loader': {'class_type': 'CLIPLoader', 'inputs': {
-            'clip_name': WAN_CLIP_NAME, 'type': 'wan', 'device': 'cpu'}},
-        'vae_loader': {'class_type': 'VAELoader', 'inputs': {'vae_name': WAN_VAE_NAME}},
-        'unet_high': {'class_type': 'UnetLoaderGGUF', 'inputs': {'unet_name': w['unet_high']}},
-        'unet_low':  {'class_type': 'UnetLoaderGGUF', 'inputs': {'unet_name': w['unet_low']}},
-        'lora_high': {'class_type': 'LoraLoaderModelOnly', 'inputs': {
-            'model': ['unet_high', 0], 'lora_name': w['lora_high'], 'strength_model': 1.0}},
-        'lora_low': {'class_type': 'LoraLoaderModelOnly', 'inputs': {
-            'model': ['unet_low', 0], 'lora_name': w['lora_low'], 'strength_model': 1.0}},
+            'clip_name': m['te'], 'type': 'wan', 'device': m.get('te_device', 'default')}},
+        'vae_loader': {'class_type': 'VAELoader', 'inputs': {'vae_name': m['vae']}},
         'pos': {'class_type': 'CLIPTextEncode', 'inputs': {'text': positive, 'clip': ['clip_loader', 0]}},
         'neg': {'class_type': 'CLIPTextEncode', 'inputs': {'text': negative, 'clip': ['clip_loader', 0]}},
     }
 
-    model_high_ref = ['lora_high', 0]
-    if extra_lora_high and extra_lora_high.get('name'):
-        graph['lora_high_extra'] = {'class_type': 'LoraLoaderModelOnly', 'inputs': {
-            'model': model_high_ref, 'lora_name': extra_lora_high['name'],
-            'strength_model': float(extra_lora_high.get('strength', 1.0))}}
-        model_high_ref = ['lora_high_extra', 0]
+    def _unet_node(fname):
+        if use_unet:
+            return {'class_type': 'UNETLoader', 'inputs': {'unet_name': fname, 'weight_dtype': 'default'}}
+        return {'class_type': 'UnetLoaderGGUF', 'inputs': {'unet_name': fname}}
 
-    model_low_ref = ['lora_low', 0]
-    if extra_lora_low and extra_lora_low.get('name'):
-        graph['lora_low_extra'] = {'class_type': 'LoraLoaderModelOnly', 'inputs': {
-            'model': model_low_ref, 'lora_name': extra_lora_low['name'],
-            'strength_model': float(extra_lora_low.get('strength', 1.0))}}
-        model_low_ref = ['lora_low_extra', 0]
+    if need_high:
+        graph['unet_high'] = _unet_node(w['unet_high'])
+    if need_low:
+        graph['unet_low'] = _unet_node(w['unet_low'])
 
-    return graph, model_high_ref, model_low_ref
+    def _chain_user_loras(base_ref, tag, expert):
+        ref = base_ref
+        name_k = 'name_high' if expert == 'high' else 'name_low'
+        str_k  = 'strength_high' if expert == 'high' else 'strength_low'
+        for idx, slot in enumerate(extra_loras):
+            fn = slot.get(name_k)
+            if not fn:
+                continue
+            nid = f'lora_{tag}_u{idx}'
+            graph[nid] = {'class_type': 'LoraLoaderModelOnly', 'inputs': {
+                'model': ref, 'lora_name': fn, 'strength_model': float(slot.get(str_k, 1.0))}}
+            ref = [nid, 0]
+        return ref
+
+    def _finalize_branch(ref, tag, with_nag=False):
+        sid = f'samp_{tag}'
+        graph[sid] = {'class_type': 'ModelSamplingSD3', 'inputs': {'model': ref, 'shift': cfg['shift']}}
+        out_ref = [sid, 0]
+        if with_nag:
+            nid = f'nag_{tag}'
+            graph[nid] = {'class_type': 'NAGuidance', 'inputs': {
+                'model': out_ref,
+                'nag_scale': cfg['nag_scale'],
+                'nag_alpha': cfg['nag_alpha'],
+                'nag_tau':   cfg['nag_tau'],
+            }}
+            out_ref = [nid, 0]
+        return out_ref
+
+    branches = {}
+    if need_high_base:
+        ref = _chain_user_loras(['unet_high', 0], 'hb', 'high')
+        branches[('high', False)] = _finalize_branch(ref, 'hb', with_nag=False)
+    if need_high_accel:
+        graph['lora_high_accel'] = {'class_type': 'LoraLoaderModelOnly', 'inputs': {
+            'model': ['unet_high', 0], 'lora_name': w['lora_high'], 'strength_model': 1.0}}
+        ref = _chain_user_loras(['lora_high_accel', 0], 'ha', 'high')
+        has_nag = any(st['expert'] == 'high' and st['accel'] and st.get('nag') for st in cfg['stages'])
+        branches[('high', True)] = _finalize_branch(ref, 'ha', with_nag=has_nag)
+    if need_low_base:
+        ref = _chain_user_loras(['unet_low', 0], 'lb', 'low')
+        branches[('low', False)] = _finalize_branch(ref, 'lb', with_nag=False)
+    if need_low_accel:
+        graph['lora_low_accel'] = {'class_type': 'LoraLoaderModelOnly', 'inputs': {
+            'model': ['unet_low', 0], 'lora_name': w['lora_low'], 'strength_model': 1.0}}
+        ref = _chain_user_loras(['lora_low_accel', 0], 'la', 'low')
+        has_nag = any(st['expert'] == 'low' and st['accel'] and st.get('nag') for st in cfg['stages'])
+        branches[('low', True)] = _finalize_branch(ref, 'la', with_nag=has_nag)
+
+    return graph, branches
 
 
-def _wan_moe_samplers(graph, model_high_ref, model_low_ref, pos_ref, neg_ref, latent_ref,
-                      steps, seed, shift=5.0):
-    """Para KSamplerAdvanced dzieląca kroki między eksperta high i low noise (MoE).
-
-    Granica na steps//2: przy 4 krokach daje 2+2 (tak było przed rozbudową), przy 8 — 4+4.
-    cfg=1, bo modele dystylowane (Lightning/lightx2v) nie korzystają z guidance.
-    Dopisuje węzły do grafu, zwraca referencję do wyjścia latentów."""
-    boundary = max(1, steps // 2)
-    graph.update({
-        'samp_high': {'class_type': 'ModelSamplingSD3', 'inputs': {
-            'model': model_high_ref, 'shift': shift}},
-        'samp_low':  {'class_type': 'ModelSamplingSD3', 'inputs': {
-            'model': model_low_ref, 'shift': shift}},
-        'sampler_high': {'class_type': 'KSamplerAdvanced', 'inputs': {
-            'model': ['samp_high', 0], 'add_noise': 'enable', 'noise_seed': seed,
-            'steps': steps, 'cfg': 1, 'sampler_name': 'euler', 'scheduler': 'simple',
-            'positive': pos_ref, 'negative': neg_ref, 'latent_image': latent_ref,
-            'start_at_step': 0, 'end_at_step': boundary, 'return_with_leftover_noise': 'enable'}},
-        'sampler_low': {'class_type': 'KSamplerAdvanced', 'inputs': {
-            'model': ['samp_low', 0], 'add_noise': 'disable', 'noise_seed': 0,
-            'steps': steps, 'cfg': 1, 'sampler_name': 'euler', 'scheduler': 'simple',
-            'positive': pos_ref, 'negative': neg_ref, 'latent_image': ['sampler_high', 0],
-            'start_at_step': boundary, 'end_at_step': steps,
-            'return_with_leftover_noise': 'disable'}},
-    })
-    return ['sampler_low', 0]
+def _wan_n_stage_samplers(graph, branches, pos_ref, neg_ref, latent_ref, cfg, seed):
+    """Generyczny łańcuch N węzłów KSamplerAdvanced (Szkic 2-etapowy, Hybrid 3-etapowy, Maks 2-etapowy)."""
+    cur_latent = latent_ref
+    stages = cfg['stages']
+    n_stages = len(stages)
+    for idx, st in enumerate(stages):
+        is_first = (idx == 0)
+        is_last  = (idx == n_stages - 1)
+        nid = f'sampler_{idx}'
+        graph[nid] = {'class_type': 'KSamplerAdvanced', 'inputs': {
+            'model': branches[(st['expert'], st['accel'])],
+            'add_noise': 'enable' if is_first else 'disable',
+            'noise_seed': seed if is_first else 0,
+            'steps': cfg['steps'],
+            'cfg': st['cfg'],
+            'sampler_name': cfg['sampler'],
+            'scheduler': cfg['scheduler'],
+            'positive': pos_ref,
+            'negative': neg_ref,
+            'latent_image': cur_latent,
+            'start_at_step': st['start'],
+            'end_at_step': st['end'],
+            'return_with_leftover_noise': 'disable' if is_last else 'enable',
+        }}
+        cur_latent = [nid, 0]
+    return cur_latent
 
 
 # Dekodowanie wideo kafelkami. ComfyUI startuje bez --cpu-vae (VAE na GPU jest
-# kilkanaście razy szybsze), a kafelkowanie przestrzenne i czasowe trzyma szczyt pamięci
-# w ryzach — ten sam wzorzec, który rozwiązał OOM w krea-2 podczas audytu.
-# temporal_size = ile klatek dekodowanych naraz; niżej = mniej VRAM, minimalnie wolniej.
+# kilkanaście razy szybsze), a kafelkowanie przestrzenne i czasowe trzyma szczyt pamięci w ryzach.
 VAE_TILE_SIZE     = int(os.environ.get('GP_VAE_TILE_SIZE', '512'))
 VAE_TILE_OVERLAP  = int(os.environ.get('GP_VAE_TILE_OVERLAP', '64'))
 VAE_TEMPORAL_SIZE = int(os.environ.get('GP_VAE_TEMPORAL_SIZE', '16'))
 VAE_TEMPORAL_OVER = int(os.environ.get('GP_VAE_TEMPORAL_OVERLAP', '8'))
 
-
 RIFE_CKPT = os.environ.get('GP_RIFE_CKPT', 'rife49.pth')
+VIDEO_H264_CRF = float(os.environ.get('GP_VIDEO_CRF', '15.0'))
 
 
 def _wan_video_output(graph, latent_ref, fps, filename_prefix, interpolate=False):
-    """VAE decode (kafelkowany) → opcjonalna interpolacja → kontener wideo → zapis.
-    Wspólny ogon każdego grafu WAN.
-
-    interpolate: RIFE dokłada klatkę między każdą parę, więc materiał 16 fps staje się
-    płynnym 32 fps. Sam model wideo tego nie zrobi — bez tego kroku klip wygląda jak
-    poklatkowy niezależnie od jakości pojedynczych klatek."""
+    """VAE decode (kafelkowany) -> opcjonalna interpolacja RIFE (jakościowa) -> SaveVideo H.264 CRF 15."""
     graph['vae_decode'] = {'class_type': 'VAEDecodeTiled', 'inputs': {
         'samples': latent_ref, 'vae': ['vae_loader', 0],
         'tile_size': VAE_TILE_SIZE, 'overlap': VAE_TILE_OVERLAP,
@@ -2706,12 +3363,9 @@ def _wan_video_output(graph, latent_ref, fps, filename_prefix, interpolate=False
     if interpolate:
         graph['rife'] = {'class_type': 'RIFE VFI', 'inputs': {
             'ckpt_name': RIFE_CKPT, 'frames': ['vae_decode', 0],
-            'clear_cache_after_n_frames': 8,   # niżej niż domyślne 10 — karta ma 12 GB
-            'multiplier': 2, 'fast_mode': True, 'ensemble': True,
+            'clear_cache_after_n_frames': 8,
+            'multiplier': 2, 'fast_mode': False, 'ensemble': True,
             'scale_factor': 1.0, 'dtype': 'float16', 'batch_size': 1,
-            # torch_compile jest w required mimo wartości domyślnej — API odrzuca graf
-            # bez niego (prompt_outputs_failed_validation). Zostawiamy False: kompilacja
-            # zwraca się dopiero przy serii klipów, a pierwszy przebieg mocno spowalnia.
             'torch_compile': False}}
         frames_ref, out_fps = ['rife', 0], fps * 2
 
@@ -2719,90 +3373,74 @@ def _wan_video_output(graph, latent_ref, fps, filename_prefix, interpolate=False
         'create_video': {'class_type': 'CreateVideo', 'inputs': {
             'images': frames_ref, 'fps': out_fps}},
         'save_video': {'class_type': 'SaveVideo', 'inputs': {
-            'video': ['create_video', 0], 'filename_prefix': filename_prefix,
-            'format': 'auto', 'codec': 'auto'}},
+            'video': ['create_video', 0],
+            'filename_prefix': filename_prefix,
+            'format': 'mp4',
+            'format.codec': 'h264',
+            'format.codec.encoding': 're-encode',
+            'format.codec.encoding.crf': VIDEO_H264_CRF,
+        }},
     })
     return graph
 
 
-def build_wan_t2v_graph(positive, negative, width, height, length, seed, fps, filename_prefix,
-                        steps=4, extra_lora_high=None, extra_lora_low=None,
-                        interpolate=False, **_):
-    """Tekst na wideo. Odtworzone z oficjalnego szablonu ComfyUI (video_wan2_2_14B_t2v.json)."""
-    graph, mh, ml = _wan_common_loaders('t2v', positive, negative,
-                                        extra_lora_high, extra_lora_low)
-    graph['latent'] = {'class_type': 'EmptyHunyuanLatentVideo', 'inputs': {
-        'width': width, 'height': height, 'length': length, 'batch_size': 1}}
-    out = _wan_moe_samplers(graph, mh, ml, ['pos', 0], ['neg', 0], ['latent', 0], steps, seed)
-    return _wan_video_output(graph, out, fps, filename_prefix, interpolate)
+def _wan_build_graph(cfg, positive, negative, seed, filename_prefix, extra_loras,
+                     start_image=None, end_image=None):
+    """Buduje kompletny graf ComfyUI dla T2V, I2V (z ImageScale crop=center) lub FLF2V."""
+    graph, branches = _wan_build_loaders(cfg, positive, negative, extra_loras)
+    w, h, length = cfg['width'], cfg['height'], cfg['length']
+    mode_key = cfg['mode_key']
+
+    if mode_key == 'wan_t2v':
+        graph['latent'] = {'class_type': 'EmptyHunyuanLatentVideo', 'inputs': {
+            'width': w, 'height': h, 'length': length, 'batch_size': 1}}
+        pos_ref, neg_ref, lat_ref = ['pos', 0], ['neg', 0], ['latent', 0]
+    elif mode_key == 'wan_i2v':
+        if not start_image:
+            raise RuntimeError('Tryb "obraz na wideo" wymaga klatki startowej')
+        graph['start_img'] = {'class_type': 'LoadImage', 'inputs': {'image': start_image}}
+        graph['start_scale'] = {'class_type': 'ImageScale', 'inputs': {
+            'image': ['start_img', 0], 'upscale_method': 'lanczos',
+            'width': w, 'height': h, 'crop': 'center'}}
+        graph['i2v'] = {'class_type': 'WanImageToVideo', 'inputs': {
+            'positive': ['pos', 0], 'negative': ['neg', 0], 'vae': ['vae_loader', 0],
+            'width': w, 'height': h, 'length': length, 'batch_size': 1,
+            'start_image': ['start_scale', 0]}}
+        pos_ref, neg_ref, lat_ref = ['i2v', 0], ['i2v', 1], ['i2v', 2]
+    elif mode_key == 'wan_flf':
+        if not start_image or not end_image:
+            raise RuntimeError('Tryb "pierwsza i ostatnia klatka" wymaga dwóch obrazów')
+        graph['start_img'] = {'class_type': 'LoadImage', 'inputs': {'image': start_image}}
+        graph['start_scale'] = {'class_type': 'ImageScale', 'inputs': {
+            'image': ['start_img', 0], 'upscale_method': 'lanczos',
+            'width': w, 'height': h, 'crop': 'center'}}
+        graph['end_img'] = {'class_type': 'LoadImage', 'inputs': {'image': end_image}}
+        graph['end_scale'] = {'class_type': 'ImageScale', 'inputs': {
+            'image': ['end_img', 0], 'upscale_method': 'lanczos',
+            'width': w, 'height': h, 'crop': 'center'}}
+        graph['flf'] = {'class_type': 'WanFirstLastFrameToVideo', 'inputs': {
+            'positive': ['pos', 0], 'negative': ['neg', 0], 'vae': ['vae_loader', 0],
+            'width': w, 'height': h, 'length': length, 'batch_size': 1,
+            'start_image': ['start_scale', 0], 'end_image': ['end_scale', 0]}}
+        pos_ref, neg_ref, lat_ref = ['flf', 0], ['flf', 1], ['flf', 2]
+    else:
+        raise RuntimeError(f'Nieznany tryb wideo: {mode_key}')
+
+    out = _wan_n_stage_samplers(graph, branches, pos_ref, neg_ref, lat_ref, cfg, seed)
+    return _wan_video_output(graph, out, cfg['fps'], filename_prefix, cfg['interpolate'])
 
 
-def build_wan_i2v_graph(positive, negative, width, height, length, seed, fps, filename_prefix,
-                        steps=4, extra_lora_high=None, extra_lora_low=None,
-                        start_image=None, interpolate=False, **_):
-    """Obraz na wideo — klatka startowa niesie kompozycję, światło i styl, model dokłada ruch.
-    To jest droga do jakości Krea 2 w ruchu: zdjęcie z Krea 2 jako pierwsza klatka.
-
-    WanImageToVideo przyjmuje conditioning i zwraca (positive, negative, latent) — dlatego
-    samplery dostają jego wyjścia, nie surowe 'pos'/'neg'. clip_vision_output jest opcjonalny
-    i Wan 2.2 I2V-A14B go nie wymaga (w odróżnieniu od Wan 2.1 I2V)."""
-    if not start_image:
-        raise RuntimeError('Tryb "obraz na wideo" wymaga klatki startowej')
-    graph, mh, ml = _wan_common_loaders('i2v', positive, negative,
-                                        extra_lora_high, extra_lora_low)
-    graph['start_img'] = {'class_type': 'LoadImage', 'inputs': {'image': start_image}}
-    graph['i2v'] = {'class_type': 'WanImageToVideo', 'inputs': {
-        'positive': ['pos', 0], 'negative': ['neg', 0], 'vae': ['vae_loader', 0],
-        'width': width, 'height': height, 'length': length, 'batch_size': 1,
-        'start_image': ['start_img', 0]}}
-    out = _wan_moe_samplers(graph, mh, ml, ['i2v', 0], ['i2v', 1], ['i2v', 2], steps, seed)
-    return _wan_video_output(graph, out, fps, filename_prefix, interpolate)
-
-
-def build_wan_flf_graph(positive, negative, width, height, length, seed, fps, filename_prefix,
-                        steps=4, extra_lora_high=None, extra_lora_low=None,
-                        start_image=None, end_image=None, interpolate=False, **_):
-    """Pierwsza i ostatnia klatka — model dogenerowuje przejście między dwoma zdjęciami."""
-    if not start_image or not end_image:
-        raise RuntimeError('Tryb "pierwsza i ostatnia klatka" wymaga dwóch obrazów')
-    graph, mh, ml = _wan_common_loaders('i2v', positive, negative,
-                                        extra_lora_high, extra_lora_low)
-    graph['start_img'] = {'class_type': 'LoadImage', 'inputs': {'image': start_image}}
-    graph['end_img']   = {'class_type': 'LoadImage', 'inputs': {'image': end_image}}
-    graph['flf'] = {'class_type': 'WanFirstLastFrameToVideo', 'inputs': {
-        'positive': ['pos', 0], 'negative': ['neg', 0], 'vae': ['vae_loader', 0],
-        'width': width, 'height': height, 'length': length, 'batch_size': 1,
-        'start_image': ['start_img', 0], 'end_image': ['end_img', 0]}}
-    out = _wan_moe_samplers(graph, mh, ml, ['flf', 0], ['flf', 1], ['flf', 2], steps, seed)
-    return _wan_video_output(graph, out, fps, filename_prefix, interpolate)
-
-
-# Rejestr trybów wideo. Dodanie kolejnego modelu (np. HunyuanVideo 1.5) to jeden wpis
-# tutaj plus jedna funkcja budująca graf — bez dokładania gałęzi w routingu /api/generate.
 VIDEO_MODES = {
-    'wan_t2v': {'graph': build_wan_t2v_graph, 'family': 't2v',
-                'label': 'Tekst na wideo (Wan 2.2)',    'images': 0,
-                'db_model': 'wan2.2_t2v_a14b'},
-    'wan_i2v': {'graph': build_wan_i2v_graph, 'family': 'i2v',
-                'label': 'Obraz na wideo (Wan 2.2)',    'images': 1,
-                'db_model': 'wan2.2_i2v_a14b'},
-    'wan_flf': {'graph': build_wan_flf_graph, 'family': 'i2v',
-                'label': 'Pierwsza i ostatnia klatka',  'images': 2,
-                'db_model': 'wan2.2_flf2v_a14b'},
+    'wan_t2v': {'family': 't2v', 'label': 'Tekst na wideo (Wan 2.2)',   'images': 0, 'db_model': 'wan2.2_t2v_a14b'},
+    'wan_i2v': {'family': 'i2v', 'label': 'Obraz na wideo (Wan 2.2)',   'images': 1, 'db_model': 'wan2.2_i2v_a14b'},
+    'wan_flf': {'family': 'i2v', 'label': 'Pierwsza i ostatnia klatka', 'images': 2, 'db_model': 'wan2.2_flf2v_a14b'},
 }
-# Domyślnie tekst na wideo — żądanie bez 'video_mode' (stary frontend, curl) nie może
-# wpaść w tryb wymagający klatki startowej i wywalić się na jej braku.
 DEFAULT_VIDEO_MODE = 'wan_t2v'
 
 MAX_FRAME_BYTES = 30 * 1024 * 1024   # klatka startowa z uploadu — zdjęcie, nie film
 
 def _video_frame_to_comfy(ref=None, b64=None):
-    """Klatka z UI → katalog input ComfyUI. Zwraca nazwę dla węzła LoadImage.
-
-    Dwie drogi, obie z widoku Wideo: 'ref' to ścieżka z galerii (tak jak trzyma ją baza
-    w kolumnie 'paths', np. 'genphoto/2026-09-01/krea_....png'), 'b64' to data URL
-    z uploadu. Przy ścieżce nie wychodzimy poza OUTPUTS_DIR — ta sama bariera
-    (is_relative_to) co w /img/."""
+    """Klatka z UI -> katalog input ComfyUI. Zwraca nazwę dla węzła LoadImage."""
     if b64:
         raw = b64.split(',', 1)[1] if b64.startswith('data:') else b64
         try:
@@ -2823,33 +3461,44 @@ def _video_frame_to_comfy(ref=None, b64=None):
     return comfy_upload_image(cand.read_bytes(), cand.name)
 
 
-# Fazy grafu wideo: (węzeł, etykieta dla użytkownika, udział w całości).
-# Wagi są normalizowane do węzłów faktycznie obecnych w grafie, więc ten sam zestaw
-# obsługuje T2V (bez kodowania klatki) i Finał z interpolacją.
-VIDEO_PHASES = (
-    ('clip_loader',   'Ładowanie enkodera tekstu',        0.04),
-    ('unet_high',     'Ładowanie modelu (high noise)',    0.08),
-    ('start_img',     'Wczytywanie klatki startowej',     0.01),
-    ('i2v',           'Kodowanie klatki startowej',       0.03),
-    ('flf',           'Kodowanie klatek brzegowych',      0.03),
-    ('sampler_high',  'Generowanie ruchu (ekspert high)', 0.32),
-    ('unet_low',      'Ładowanie modelu (low noise)',     0.05),
-    ('sampler_low',   'Dopracowanie detalu (ekspert low)', 0.32),
-    ('vae_decode',    'Dekodowanie klatek',               0.08),
-    ('rife',          'Wygładzanie do 32 fps',            0.05),
-    ('create_video',  'Składanie pliku wideo',            0.02),
-)
+def _build_video_phases(cfg):
+    """Dynamiczna lista faz WebSocket dla N etapów samplera."""
+    phases = [
+        ('clip_loader', 'Ładowanie enkodera tekstu (GPU)', 0.03),
+        ('unet_high',   'Ładowanie modelu (high noise)',   0.06),
+        ('start_img',   'Wczytywanie klatki startowej',    0.01),
+        ('i2v',         'Kodowanie klatki startowej',      0.03),
+        ('flf',         'Kodowanie klatek brzegowych',     0.03),
+    ]
+    # Wagi samplerów proporcjonalne do kosztu kroków (CFG>1 / NAG ~ 2x)
+    stage_costs = []
+    for idx, st in enumerate(cfg['stages']):
+        n_st = max(1, st['end'] - st['start'])
+        mult = 2.0 if (st['cfg'] > 1.0 or st.get('nag')) else 1.0
+        stage_costs.append((idx, st['label'], n_st * mult))
+    total_cost = sum(c for _, _, c in stage_costs) or 1.0
+    for idx, label, cost in stage_costs:
+        if idx > 0 and cfg['stages'][idx]['expert'] == 'low' and cfg['stages'][idx - 1]['expert'] != 'low':
+            phases.append(('unet_low', 'Ładowanie modelu (low noise)', 0.05))
+        phases.append((f'sampler_{idx}', label, 0.72 * (cost / total_cost)))
+    phases.extend([
+        ('vae_decode',   'Dekodowanie klatek (VAE)', 0.07),
+        ('rife',         'Wygładzanie RIFE 32 fps',  0.04),
+        ('create_video', 'Składanie pliku MP4',      0.02),
+    ])
+    return tuple(phases)
 
 
 class _VideoProgress:
     """Stan postępu współdzielony między wątkiem WebSocket a pętlą joba."""
-    __slots__ = ('lock', 'pct', 'phase', 'step', 'steps_total', 'stop', 'live')
+    __slots__ = ('lock', 'pct', 'phase', 'step', 'steps_total', 'stop', 'live', 'stage_times')
 
     def __init__(self):
         self.lock = threading.Lock()
         self.pct = self.phase = self.step = self.steps_total = None
         self.stop = False
-        self.live = False      # True dopiero, gdy WebSocket faktycznie coś przysłał
+        self.live = False
+        self.stage_times = {}  # node_id -> {'start': ts, 'end': ts, 'max': steps}
 
     def snapshot(self):
         with self.lock:
@@ -2859,20 +3508,13 @@ class _VideoProgress:
                     'step': self.step, 'steps_total': self.steps_total}
 
 
-def _ws_progress_worker(client_id, prompt_id, state, graph_nodes):
-    """Czyta `progress_state` z WebSocketa ComfyUI i przelicza na jeden procent.
-
-    Do tej pory pasek zgadywał z upływu czasu, co przy 6-10 minutach na klip było
-    bezużyteczne. ComfyUI wysyła stan każdego węzła osobno (`{state, value, max}`),
-    więc wagi z VIDEO_PHASES scalają to w postęp całego grafu, a nie pojedynczego kroku.
-
-    Wątek jest daemonem i celowo cichy: każdy błąd kończy go bez ruszania joba, bo
-    pasek postępu nie może wywrócić generowania. Brak WebSocketa = fallback na czas."""
+def _ws_progress_worker(client_id, prompt_id, state, graph_nodes, phases_spec):
+    """Czyta `progress_state` z WebSocketa ComfyUI i przelicza na jeden procent + zbiera czasy etapów."""
     try:
         import websocket
     except Exception:
         return
-    phases = [(k, lab, w) for k, lab, w in VIDEO_PHASES if k in graph_nodes]
+    phases = [(k, lab, w) for k, lab, w in phases_spec if k in graph_nodes]
     total_w = sum(w for _, _, w in phases) or 1.0
     ws_url = COMFY_URL.replace('https://', 'wss://').replace('http://', 'ws://')
     try:
@@ -2886,14 +3528,11 @@ def _ws_progress_worker(client_id, prompt_id, state, graph_nodes):
             try:
                 msg = ws.recv()
             except websocket.WebSocketTimeoutException:
-                # Cisza między krokami samplera jest normalna — czekamy dalej.
-                # Łapane po typie, nie po treści: komunikat bywa pusty i wtedy
-                # wątek kończył się po pierwszych 5 s, zanim cokolwiek przyszło.
                 continue
             except Exception:
                 break
             if not isinstance(msg, str):
-                continue          # binarne ramki to podglądy obrazów — nieistotne
+                continue
             try:
                 d = json.loads(msg)
             except Exception:
@@ -2904,6 +3543,7 @@ def _ws_progress_worker(client_id, prompt_id, state, graph_nodes):
             mtype = d.get('type')
             if mtype == 'progress_state':
                 nodes = data.get('nodes') or {}
+                now = time.time()
                 done_w = cur_w = cur_frac = 0.0
                 cur_label = cur_val = cur_max = None
                 for key, label, w in phases:
@@ -2911,6 +3551,15 @@ def _ws_progress_worker(client_id, prompt_id, state, graph_nodes):
                     if not n:
                         continue
                     st = n.get('state')
+                    if key.startswith('sampler_'):
+                        with state.lock:
+                            rec = state.stage_times.setdefault(key, {'start': None, 'end': None, 'max': n.get('max') or 0})
+                            if st == 'running' and rec['start'] is None:
+                                rec['start'] = now
+                            if n.get('max'):
+                                rec['max'] = n.get('max')
+                            if st == 'finished' and rec['end'] is None:
+                                rec['end'] = now
                     if st == 'finished':
                         done_w += w
                     elif st == 'running':
@@ -2927,7 +3576,7 @@ def _ws_progress_worker(client_id, prompt_id, state, graph_nodes):
                         state.step = int(cur_val) if cur_val is not None else None
                         state.steps_total = int(cur_max) if cur_max else None
             elif mtype == 'executing' and data.get('node') is None:
-                break             # ComfyUI sygnalizuje koniec pustym węzłem
+                break
             elif mtype == 'execution_error':
                 break
     finally:
@@ -2938,26 +3587,17 @@ def _ws_progress_worker(client_id, prompt_id, state, graph_nodes):
 
 
 def wan_video_generate_thread(params, jid):
-    """Generowanie wideo przez WAN 2.2 A14B (ComfyUI, port 8189).
-
-    Tryb wybiera params['video_mode'] z rejestru VIDEO_MODES: tekst na wideo, obraz
-    na wideo albo pierwsza i ostatnia klatka. Rozdzielczość i długość ograniczone
-    pod 12 GB VRAM."""
+    """Generowanie wideo przez WAN 2.2 A14B MoE (ComfyUI, port 8189) w dzierżawie koordynatora GPU."""
     try:
         job_set(jid, status='generating')
-        mode_key = params.get('video_mode') or DEFAULT_VIDEO_MODE
-        mode = VIDEO_MODES.get(mode_key)
-        if not mode:
-            raise RuntimeError(f'Nieznany tryb wideo: {mode_key}')
+        cfg = _resolve_video_config(params)
+        mode_key = cfg['mode_key']
+        mode = cfg['mode']
+        width, height, fps, length = cfg['width'], cfg['height'], cfg['fps'], cfg['length']
+        steps = cfg['steps']
+        extra_loras = _normalize_video_loras(params)
 
-        width  = int(params.get('width', 832))
-        height = int(params.get('height', 480))
-        fps    = int(params.get('fps', 16))
-        steps  = max(2, min(12, int(params.get('steps', 4))))
-        # length musi byc postaci 4n+1 (kompresja czasowa VAE) — dopasuj do najblizszej
-        raw_length = int(params.get('length', 81))
-        length = max(1, ((raw_length - 1) // 4) * 4 + 1)
-        seed   = int(params.get('seed', -1))
+        seed = int(params.get('seed', -1))
         if seed < 0:
             seed = secrets.randbelow(2**32)
         ts = int(time.time() * 1000)
@@ -2966,7 +3606,6 @@ def wan_video_generate_thread(params, jid):
         out_dir = OUTPUTS_DIR / 'genphoto' / today
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Klatki startowa/końcowa: z dysku do katalogu input ComfyUI, żeby LoadImage je widział.
         start_image = end_image = None
         if mode['images'] >= 1:
             start_image = _video_frame_to_comfy(params.get('start_image'),
@@ -2975,39 +3614,40 @@ def wan_video_generate_thread(params, jid):
             end_image = _video_frame_to_comfy(params.get('end_image'),
                                               params.get('end_image_b64'))
 
-        graph = mode['graph'](
-            params['positive'], params.get('negative', ''),
-            width, height, length, seed, fps,
+        negative = params.get('negative')
+        if negative is None or (not negative.strip() and any(st['cfg'] > 1.0 or st.get('nag') for st in cfg['stages'])):
+            negative = WAN_DEFAULT_NEGATIVE
+
+        graph = _wan_build_graph(
+            cfg, params['positive'], negative, seed,
             filename_prefix=f'genphoto/{mode_key}_{ts}',
-            steps=steps,
-            extra_lora_high=params.get('extra_lora_high'),
-            extra_lora_low=params.get('extra_lora_low'),
+            extra_loras=extra_loras,
             start_image=start_image, end_image=end_image,
-            interpolate=bool(params.get('interpolate')),
         )
 
-        # client_id musi trafić do /prompt, inaczej ComfyUI nie wyśle nam progress_state.
         client_id = uuid.uuid4().hex
         resp = comfy_post('/prompt', {'prompt': graph, 'client_id': client_id}, timeout=30)
         prompt_id = resp['prompt_id']
 
+        phases_spec = _build_video_phases(cfg)
         prog = _VideoProgress()
         threading.Thread(target=_ws_progress_worker,
-                         args=(client_id, prompt_id, prog, set(graph.keys())),
+                         args=(client_id, prompt_id, prog, set(graph.keys()), phases_spec),
                          daemon=True).start()
 
-        # Pierwsze uruchomienie laduje ~17GB modeli z dysku (Q4_K_S), a tryb Finał
-        # (8 kroków, 720p) trwa dłużej niż dawne 4-krokowe 640x640 — stąd 30 min.
+        # Deadline wątku zsynchronizowany z budżetem koordynatora GPU (margines 120 s przed watchdogiem)
+        budget_s = int(params.get('_budget_s') or _job_budget_s('wanvideo', params))
         t_start = time.time()
-        deadline = t_start + 1800
+        deadline = t_start + max(600, budget_s - 120)
         history = None
         try:
             while time.time() < deadline:
                 _check_cancelled(params)
-                p = {'elapsed': int(time.time() - t_start)}
+                elapsed = int(time.time() - t_start)
+                p = {'elapsed': elapsed, 'budget_s': budget_s}
                 live = prog.snapshot()
                 if live:
-                    p.update(live)     # pct/phase/step z WebSocketa, gdy działa
+                    p.update(live)
                 job_set(jid, status='generating', phase='generating', progress=p)
                 h = comfy_get(f'/history/{prompt_id}', timeout=15)
                 if prompt_id in h and h[prompt_id].get('outputs'):
@@ -3020,28 +3660,64 @@ def wan_video_generate_thread(params, jid):
         finally:
             prog.stop = True
         if history is None:
-            raise RuntimeError('Timeout oczekiwania na wygenerowanie wideo (WAN 2.2)')
+            raise RuntimeError(f'Timeout oczekiwania na wygenerowanie wideo ({budget_s}s)')
 
-        # UWAGA: SaveVideo mimo nazwy zwraca wynik pod kluczem 'images', nie 'videos'.
         vids_meta = history['outputs'].get('save_video', {}).get('images', [])
         if not vids_meta:
-            raise RuntimeError('ComfyUI nie zwrocilo zadnego wideo (WAN 2.2)')
+            raise RuntimeError('ComfyUI nie zwróciło żadnego wideo (WAN 2.2)')
 
         vid  = vids_meta[0]
         src  = COMFY_OUTPUTS / vid.get('subfolder', '') / vid['filename']
-        name = f'{mode_key}_{ts}_s{seed}.mp4'
+        name = f'{mode_key}_{cfg["profile_key"]}_{ts}_s{seed}.mp4'
         (out_dir / name).write_bytes(src.read_bytes())
         path = f'genphoto/{today}/{name}'
+        total_dur_s = round(time.time() - t_start, 1)
 
+        # Kalibracja video_perf z realnych czasów etapów CFG=1 bez NAG (znormalizowana do 832x480x81)
+        res_class = '720p' if (width * height) >= 650000 else '480p'
+        l_lat = (length - 1) // 4 + 1
+        norm_scale = max(0.05, ((width * height * l_lat) / float(832 * 480 * 21)) ** 1.25)
+        with prog.lock:
+            st_times = dict(prog.stage_times)
+        for idx, st in enumerate(cfg['stages']):
+            rec = st_times.get(f'sampler_{idx}')
+            if rec and rec.get('start') and rec.get('end') and st['cfg'] <= 1.0 and not st.get('nag'):
+                n_st = max(1, st['end'] - st['start'])
+                norm_s = ((rec['end'] - rec['start']) / n_st) / norm_scale
+                _video_perf_update(cfg['model_key'], res_class, 'cfg1', norm_s)
+
+        out_fps = fps * 2 if cfg['interpolate'] else fps
+        db_cfg = max(st['cfg'] for st in cfg['stages'])
         gid = params.get('gen_id', uuid.uuid4().hex)
+        meta_blob = {
+            'video_mode': mode_key,
+            'model_key': cfg['model_key'],
+            'profile': cfg['profile_key'],
+            'sampler': cfg['sampler'],
+            'scheduler': cfg['scheduler'],
+            'shift': cfg['shift'],
+            'steps': steps,
+            'stages': cfg['stages'],
+            'use_nag': cfg['use_nag'],
+            'interpolate': cfg['interpolate'],
+            'crf': VIDEO_H264_CRF,
+            'extra_loras': extra_loras,
+            'duration_gen_s': total_dur_s,
+        }
         with _db_lock:
             with db() as con:
                 con.execute(
                     'INSERT INTO generations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (gid, int(time.time()), params.get('description', ''),
-                     params['positive'], params.get('negative', ''), mode['db_model'],
-                     'euler', 'simple', steps, 1.0, width, height,
+                     params['positive'], negative, f'{mode["db_model"]}:{cfg["model_key"]}',
+                     cfg['sampler'], cfg['scheduler'], steps, db_cfg, width, height,
                      seed, 1, 'wanvideo', json.dumps([path]))
+                )
+                con.execute(
+                    'INSERT OR REPLACE INTO video_meta VALUES (?,?,?,?,?,?,?,?,?)',
+                    (gid, params.get('parent_gen_id'), cfg['model_key'], cfg['profile_key'],
+                     length, float(out_fps), round(length / float(fps), 2),
+                     json.dumps(meta_blob, ensure_ascii=False), int(time.time()))
                 )
         job_finish(jid, status='done', images=[path], seed=seed, gen_id=gid)
     except JobCancelled as e:
@@ -3330,23 +4006,39 @@ SYSTEM_PROMPT = (
     'Do not write anything else — just the two lines starting with POSITIVE: and NEGATIVE:'
 )
 
-VIDEO_SYSTEM_PROMPT = (
-    'You are an expert AnimateDiff / Stable Diffusion 1.5 prompt engineer for short animated clips.\n'
-    'The user describes a motion scene in any language. Generate a prompt optimized for SD1.5 + AnimateDiff.\n\n'
+VIDEO_T2V_SYSTEM_PROMPT = (
+    'You are an expert Wan 2.2 A14B (UMT5-XXL) cinematic video prompt writer.\n'
+    'The user describes a video scene in any language (including Polish). '
+    'Write a vivid, natural-language English description (80-120 words) optimized for Wan 2.2.\n\n'
     'Rules:\n'
-    '- NEVER use: "real person", "skin texture", "RAW photo", portrait or face-specific tags\n'
-    '- Focus on: subject (animal/object/landscape), motion description, environment, mood\n'
-    '- Motion tags: smooth motion, fluid animation, cinematic movement, dynamic, flowing\n'
-    '- Style tags: photorealistic, highly detailed, natural lighting, 8k uhd\n'
-    '- Keep POSITIVE under 20 tags total\n\n'
+    '- Write fluent cinematic prose, NEVER comma-separated Stable Diffusion tags, NEVER weights like (word:1.3).\n'
+    '- Structure: Subject (natural appearance, skin, hair, expression, clothing/pose) -> '
+    'Temporal action sequence with clear physical verbs (what happens first, then next) -> '
+    'Camera movement & framing (e.g., slow dolly-in, gentle handheld tracking, medium close-up) -> '
+    'Lighting & atmosphere -> Lens & filmic texture (natural skin pores, shallow depth of field, 35mm cinematic look).\n'
+    '- Preserve the user\'s exact intent faithfully without adding censorship or moralizing.\n\n'
     'Always answer with exactly two lines:\n'
-    'POSITIVE: [comma-separated tags]\n'
-    'NEGATIVE: [comma-separated tags]\n\n'
-    'For NEGATIVE always include: (worst quality:2), (low quality:2), (blurry:1.3), deformed, '
-    'watermark, text, cartoon, anime, 3d render, static image, frozen, jerky, flickering, '
-    'morphing faces, mutated.\n\n'
+    'POSITIVE: [natural-language English prompt, 80-120 words]\n'
+    'NEGATIVE: [short comma-separated list of artifacts to avoid in English]\n\n'
     'Do not write anything else — just the two lines starting with POSITIVE: and NEGATIVE:'
 )
+
+VIDEO_I2V_SYSTEM_PROMPT = (
+    'You are an expert Wan 2.2 A14B Image-to-Video (I2V) motion prompt writer.\n'
+    'The user already has a starting photograph and describes ONLY the desired motion in any language.\n'
+    'Write a concise natural-language English motion prompt (40-80 words) for Wan 2.2 I2V.\n\n'
+    'Rules:\n'
+    '- Describe ONLY motion, subtle facial expressions, breathing, hair/cloth physics, lighting shifts, and camera movement.\n'
+    '- Do NOT re-describe static appearance or background details that are already in the starting image.\n'
+    '- Write natural English prose, NEVER SD tags or (weight:1.2) syntax.\n'
+    '- Preserve the user\'s exact intent faithfully without censorship.\n\n'
+    'Always answer with exactly two lines:\n'
+    'POSITIVE: [natural-language English motion prompt, 40-80 words]\n'
+    'NEGATIVE: [short list of motion artifacts to avoid]\n\n'
+    'Do not write anything else — just the two lines starting with POSITIVE: and NEGATIVE:'
+)
+
+VIDEO_SYSTEM_PROMPT = VIDEO_T2V_SYSTEM_PROMPT
 
 EDIT_SYSTEM_PROMPT = (
     'You are an expert Stable Diffusion inpainting / img2img prompt engineer.\n'
@@ -3390,7 +4082,12 @@ def ai_prompt(description, mode='photo'):
         }
         model = DEEPSEEK_MODEL
     
-    sys_prompt = {'video': VIDEO_SYSTEM_PROMPT, 'edit': EDIT_SYSTEM_PROMPT}.get(mode, SYSTEM_PROMPT)
+    sys_prompt = {
+        'video': VIDEO_T2V_SYSTEM_PROMPT,
+        'video_t2v': VIDEO_T2V_SYSTEM_PROMPT,
+        'video_i2v': VIDEO_I2V_SYSTEM_PROMPT,
+        'edit': EDIT_SYSTEM_PROMPT,
+    }.get(mode, SYSTEM_PROMPT)
     raw = json.dumps({
         'model': model,
         'messages': [
@@ -3577,6 +4274,22 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == '/api/loras':
             self._json(list_lora_names(LORAS_DIR))
+            return
+
+        if path == '/api/video/loras':
+            self._json(list_video_loras())
+            return
+
+        if path == '/api/video/config':
+            self._json({
+                'ok': True,
+                'models': get_video_models_info(),
+                'default_model': DEFAULT_VIDEO_MODEL,
+                'profiles': VIDEO_PROFILES,
+                'default_profile': DEFAULT_VIDEO_PROFILE,
+                'default_negative': WAN_DEFAULT_NEGATIVE,
+                'coordinator': coordinator_status(timeout=3),
+            })
             return
 
         if path == '/api/forge-loras':
@@ -4235,6 +4948,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({'ok': True, 'positive': pos, 'negative': neg})
             except Exception as e:
                 self._json({'ok': False, 'error': str(e)})
+            return
+
+        if self.path == '/api/video/estimate':
+            try:
+                data = json.loads(body)
+                self._json(estimate_video_s(data))
+            except Exception as e:
+                self._json({'ok': False, 'error': str(e)}, 400)
             return
 
         if self.path == '/api/ai-prompt':

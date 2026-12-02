@@ -1031,10 +1031,26 @@ select{resize:none;cursor:pointer}
     <div id="vid-mode-hint" style="font-size:.72rem;color:var(--muted);margin-top:5px;line-height:1.4"></div>
   </div>
 
+  <!-- Model i profil jakości -->
+  <div style="margin-bottom:12px">
+    <label style="font-size:.82rem;color:var(--muted);display:block;margin-bottom:4px">Model wideo</label>
+    <select id="video-model" onchange="onVideoParamChange()" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:7px;border-radius:8px;font-size:.82rem"></select>
+  </div>
+
+  <div style="margin-bottom:12px">
+    <label style="font-size:.82rem;color:var(--muted);display:block;margin-bottom:5px">Profil jakości</label>
+    <div id="vid-profile-tabs" style="display:flex;gap:4px;flex-wrap:wrap">
+      <button class="vid-preset-btn" data-profile="szkic" onclick="setVideoProfile('szkic')">&#9998; Szkic (4 kr.)</button>
+      <button class="vid-preset-btn active" data-profile="wysoka" onclick="setVideoProfile('wysoka')">&#127916; Wysoka (Hybrid)</button>
+      <button class="vid-preset-btn" data-profile="maks480" onclick="setVideoProfile('maks480')">&#128142; Maks (30 kr. CFG)</button>
+    </div>
+    <div id="vid-profile-hint" style="font-size:.71rem;color:var(--muted);margin-top:5px;line-height:1.4"></div>
+  </div>
+
   <!-- Klatki -->
   <div id="vid-frames-box" style="margin-bottom:12px">
     <label style="font-size:.82rem;color:var(--muted);display:block;margin-bottom:5px">
-      Klatka startowa <span style="opacity:.7">&#8212; ona niesie styl i kompozycję</span>
+      Klatka startowa <span style="opacity:.7">&#8212; auto-dopasowanie proporcji</span>
     </label>
     <div style="display:flex;gap:4px;margin-bottom:6px">
       <button onclick="pickLatestFrame('start')" class="vid-preset-btn">&#9889; Ostatnie zdjęcie</button>
@@ -1055,102 +1071,119 @@ select{resize:none;cursor:pointer}
     </div>
   </div>
 
-  <!-- Prompt -->
+  <!-- Prompt + AI Prompt -->
   <div style="margin-bottom:10px">
-    <label style="font-size:.82rem;color:var(--muted);display:block;margin-bottom:4px">
-      <span id="vid-prompt-label">Opis ruchu</span>
-    </label>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+      <label style="font-size:.82rem;color:var(--muted)" id="vid-prompt-label">Opis ruchu</label>
+      <button type="button" id="vid-ai-prompt-btn" onclick="aiGenerateVideoPrompt()" class="vid-preset-btn" style="padding:3px 9px;font-size:.73rem">&#10024; AI Prompt (Wan)</button>
+    </div>
     <textarea id="video-prompt" rows="3" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:8px;font-size:.85rem;resize:vertical"
-      placeholder="np. she slowly turns her head toward the camera, hair moving in the wind, soft light shifting, cinematic"></textarea>
+      placeholder="Wpisz opis po polsku i kliknij AI Prompt, albo opisz scenę/ruch po angielsku pełnymi zdaniami..."></textarea>
   </div>
 
-  <div style="margin-bottom:10px">
-    <label style="font-size:.82rem;color:var(--muted);display:block;margin-bottom:4px">Czego unikać (negative)</label>
-    <textarea id="video-negative" rows="2" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:8px;font-size:.85rem;resize:vertical">overexposed, subtitles, low quality, worst quality, blurry, deformed, bad anatomy, static, shaky camera, watermark</textarea>
+  <div id="vid-neg-wrap" style="margin-bottom:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+      <label style="font-size:.82rem;color:var(--muted)">Czego unikać (negative)</label>
+      <span id="vid-neg-status" style="font-size:.69rem;color:var(--muted)"></span>
+    </div>
+    <textarea id="video-negative" rows="2" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:8px;font-size:.8rem;resize:vertical"></textarea>
   </div>
 
   <!-- Format -->
   <div style="margin-bottom:10px">
     <label style="font-size:.82rem;color:var(--muted);display:block;margin-bottom:5px">Format</label>
-    <div id="vid-ratio-tabs" style="display:flex;gap:4px">
-      <button class="vid-preset-btn active" data-w="832" data-h="480" onclick="setVideoRatio(this)">16:9</button>
-      <button class="vid-preset-btn" data-w="480" data-h="832" onclick="setVideoRatio(this)">9:16</button>
+    <div id="vid-ratio-tabs" style="display:flex;gap:4px;flex-wrap:wrap">
+      <button class="vid-preset-btn" data-w="832" data-h="480" onclick="setVideoRatio(this)">480p 16:9</button>
+      <button class="vid-preset-btn" data-w="480" data-h="832" onclick="setVideoRatio(this)">480p 9:16</button>
       <button class="vid-preset-btn" data-w="640" data-h="640" onclick="setVideoRatio(this)">1:1</button>
-      <button class="vid-preset-btn" data-w="1280" data-h="720" onclick="setVideoRatio(this)">HD 16:9</button>
+      <button class="vid-preset-btn active" data-w="1280" data-h="720" onclick="setVideoRatio(this)">HD 720p</button>
+      <button class="vid-preset-btn" data-w="720" data-h="1280" onclick="setVideoRatio(this)">HD 9:16</button>
     </div>
-    <div style="font-size:.7rem;color:var(--muted);margin-top:4px">
-      Wan 2.2 trenowany na 832&times;480 i 1280&times;720 &#8212; te formaty dają najlepszą kompozycję. HD kosztuje ok. 2,5&times; więcej czasu.
+    <div id="vid-dim-hint" style="font-size:.7rem;color:var(--muted);margin-top:4px">
+      Wymiary zaokrąglane do wielokrotności 16. W I2V po wyborze zdjęcia proporcje dopasowują się automatycznie.
     </div>
   </div>
 
   <details style="margin-bottom:10px">
     <summary style="font-size:.78rem;color:var(--muted);cursor:pointer">Wymiary ręcznie</summary>
     <div style="display:flex;gap:6px;align-items:end;margin-top:6px">
-      <div style="flex:1"><label style="font-size:.72rem;color:var(--muted)">Szerokość</label><input type="number" id="video-w" value="832" step="16" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
+      <div style="flex:1"><label style="font-size:.72rem;color:var(--muted)">Szerokość</label><input type="number" id="video-w" value="1280" step="16" onchange="onVideoParamChange()" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
       <button onclick="swapVideoWH()" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:1.1rem;padding:4px">&#8644;</button>
-      <div style="flex:1"><label style="font-size:.72rem;color:var(--muted)">Wysokość</label><input type="number" id="video-h" value="480" step="16" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
+      <div style="flex:1"><label style="font-size:.72rem;color:var(--muted)">Wysokość</label><input type="number" id="video-h" value="720" step="16" onchange="onVideoParamChange()" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
     </div>
   </details>
 
   <!-- Czas / fps / seed -->
   <div style="display:flex;gap:6px;margin-bottom:10px">
-    <div style="flex:1"><label style="font-size:.72rem;color:var(--muted)">Czas (s)</label><input type="number" id="video-duration" value="5" min="1" max="10" step="0.5" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
-    <div style="flex:1"><label style="font-size:.72rem;color:var(--muted)">FPS</label><input type="number" id="video-fps" value="16" min="8" max="30" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
+    <div style="flex:1"><label style="font-size:.72rem;color:var(--muted)">Czas (s)</label><input type="number" id="video-duration" value="5" min="1" max="7.5" step="0.5" onchange="onVideoParamChange()" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
+    <div style="flex:1"><label style="font-size:.72rem;color:var(--muted)">FPS</label><input type="number" id="video-fps" value="16" min="8" max="24" onchange="onVideoParamChange()" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
     <div style="flex:1.4"><label style="font-size:.72rem;color:var(--muted)">Seed (-1 = losowy)</label><input type="number" id="video-seed" value="-1" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.85rem"></div>
   </div>
 
-  <!-- LoRA -->
-  <details style="margin-bottom:12px">
-    <summary style="font-size:.78rem;color:var(--muted);cursor:pointer">LoRA stylu (para High/Low noise)</summary>
-    <div style="display:flex;gap:6px;margin-top:6px">
-      <div style="flex:1">
-        <label style="font-size:.7rem;color:var(--muted)">High noise</label>
-        <select id="video-lora-high" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.8rem"><option value="">&#8212; Brak &#8212;</option></select>
-      </div>
-      <div style="flex:1">
-        <label style="font-size:.7rem;color:var(--muted)">Low noise</label>
-        <select id="video-lora-low" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.8rem"><option value="">&#8212; Brak &#8212;</option></select>
-      </div>
-      <div style="width:80px">
-        <label style="font-size:.7rem;color:var(--muted)">Siła</label>
-        <input type="number" id="video-lora-strength" value="1.0" min="-2" max="2" step="0.05" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:6px;border-radius:6px;font-size:.8rem">
-      </div>
+  <!-- Multi-LoRA (Wan 2.2 14B) -->
+  <details style="margin-bottom:10px">
+    <summary style="font-size:.78rem;color:var(--muted);cursor:pointer">LoRA Wan 2.2 (do 3 slotów, auto-parowanie High/Low)</summary>
+    <div id="vid-lora-slots" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
+      <button type="button" id="vid-lora-add-btn" onclick="addVideoLoraSlot()" class="vid-preset-btn" style="font-size:.73rem">+ Dodaj LoRA</button>
+      <span style="font-size:.68rem;color:var(--muted)">Tylko zweryfikowane LoRA Wan 14B (bez Lightning)</span>
     </div>
-    <div style="font-size:.7rem;color:var(--muted);margin-top:4px">Każdy WAN 2.2 LoRA wymaga osobnego pliku dla eksperta high i low noise. Akceleracyjna (Lightning) jest podpięta automatycznie.</div>
   </details>
 
-  <!-- Szkic / Finał -->
+  <!-- Zaawansowane -->
+  <details style="margin-bottom:12px">
+    <summary style="font-size:.78rem;color:var(--muted);cursor:pointer">Zaawansowane (kroki, CFG, shift, sampler, RIFE, NAG)</summary>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:8px">
+      <div><label style="font-size:.7rem;color:var(--muted)">Kroki</label><input type="number" id="video-steps" value="8" min="2" max="50" onchange="onVideoParamChange()" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.8rem"></div>
+      <div><label style="font-size:.7rem;color:var(--muted)">CFG High</label><input type="number" id="video-cfg-high" value="3.5" min="1" max="10" step="0.5" onchange="onVideoParamChange()" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.8rem"></div>
+      <div><label style="font-size:.7rem;color:var(--muted)">CFG Low</label><input type="number" id="video-cfg-low" value="1.0" min="1" max="10" step="0.5" onchange="onVideoParamChange()" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.8rem"></div>
+      <div><label style="font-size:.7rem;color:var(--muted)">Shift</label><input type="number" id="video-shift" value="5.0" min="1" max="15" step="0.5" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.8rem"></div>
+      <div><label style="font-size:.7rem;color:var(--muted)">Sampler</label><select id="video-sampler" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.8rem"><option value="euler">euler</option><option value="uni_pc">uni_pc</option><option value="dpmpp_2m">dpmpp_2m</option></select></div>
+      <div><label style="font-size:.7rem;color:var(--muted)">Scheduler</label><select id="video-scheduler" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.8rem"><option value="simple">simple</option><option value="beta">beta</option><option value="sgm_uniform">sgm_uniform</option></select></div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:5px;margin-top:8px;font-size:.76rem;color:var(--text)">
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+        <input type="checkbox" id="video-rife" checked onchange="onVideoParamChange()"> Interpolacja RIFE (16 &#8594; 32 fps, wysoka jakość)
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer" id="vid-nag-label">
+        <input type="checkbox" id="video-nag" onchange="onVideoParamChange()"> NAG (negatyw w etapach CFG=1 — uwaga: ~2&times; dłużej)
+      </label>
+    </div>
+  </details>
+
+  <!-- Estymacja + ostrzeżenie koordynatora -->
+  <div id="vid-est-box" style="font-size:.73rem;color:var(--muted);background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px;line-height:1.45"></div>
+
+  <!-- Generowanie -->
   <div style="display:flex;gap:6px">
-    <button onclick="startVideoGen('draft')" id="video-draft-btn" class="vid-btn" style="flex:1;background:#334155">
+    <button onclick="startVideoGen('szkic')" id="video-draft-btn" class="vid-btn" style="flex:1;background:#334155;margin-top:4px">
       &#9998; SZKIC
     </button>
-    <button onclick="startVideoGen('final')" id="video-gen-btn" class="vid-btn" style="flex:1.3">
-      &#127916; FINAŁ
+    <button onclick="startVideoGen()" id="video-gen-btn" class="vid-btn" style="flex:1.5;margin-top:4px">
+      &#127916; GENERUJ WIDEO
     </button>
   </div>
-  <div style="font-size:.7rem;color:var(--muted);margin-top:5px;line-height:1.45">
-    Szkic i Finał mają ten sam kadr, format, długość i seed &#8212; różni je liczba kroków (4 kontra 8)
-    i interpolacja RIFE (16 &#8594; 32 fps), którą dokłada tylko Finał.
-    Szkic pokazuje kompozycję, styl i charakter ruchu; <b>dokładny przebieg klatka po klatce
-    będzie się różnił</b>, bo inna liczba kroków to inna trajektoria denoisingu.
-    Zmierzone na 640&times;640 / 49 klatek: Szkic ok. 5 min, Finał ok. 6,5 min &#8212; różnica jest
-    mniejsza, niż się wydaje, więc gdy prompt ruchu już działa, opłaca się iść od razu na Finał.
-  </div>
 
-  <div id="video-status" style="margin-top:8px;font-size:.85rem;color:var(--muted);text-align:center"></div>
+  <div id="video-status" style="margin-top:8px;font-size:.83rem;color:var(--muted);text-align:center"></div>
   <div id="video-progress-wrap" style="display:none;margin-top:10px">
-    <div class="progress-label"><span>Generowanie wideo...</span><span id="video-prog-pct"></span></div>
+    <div class="progress-label">
+      <span id="video-prog-title">Generowanie wideo...</span>
+      <span style="display:flex;align-items:center;gap:8px">
+        <span id="video-prog-pct"></span>
+        <button id="vid-cancel-btn" onclick="cancelVideoJob()" style="display:none;background:#7f1d1d;border:1px solid #991b1b;color:#fca5a5;padding:2px 8px;border-radius:5px;font-size:.7rem;cursor:pointer">&#9632; Anuluj</button>
+      </span>
+    </div>
     <div class="progress-bar-bg"><div class="progress-bar-fill" id="vid-prog-fill"></div></div>
     <div id="video-prog-detail" style="font-size:.75rem;color:var(--muted);margin-top:4px;min-height:1em"></div>
   </div>
 
-  <div style="margin-top:14px">
-    <label style="font-size:.78rem;color:var(--muted);display:block;margin-bottom:4px">ComfyUI (silnik wideo)</label>
-    <div style="display:flex;gap:4px">
-      <button onclick="serviceControl('comfyui','start')" style="flex:1;padding:6px 4px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:#86efac;cursor:pointer;font-size:.78rem">&#9654; Start</button>
-      <button onclick="serviceControl('comfyui','stop')" style="flex:1;padding:6px 4px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:#fca5a5;cursor:pointer;font-size:.78rem">&#9632; Stop</button>
+  <!-- Status koordynatora GPU -->
+  <div style="margin-top:14px;padding:8px 10px;border-radius:8px;background:var(--panel);border:1px solid var(--border)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+      <span style="font-size:.76rem;color:var(--muted);font-weight:600">Koordynator GPU (s144)</span>
+      <button type="button" onclick="refreshVideoCoordStatus()" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:.72rem">&#8635; Odśwież</button>
     </div>
-    <div style="font-size:.68rem;color:var(--muted);margin-top:4px">Forge i Krea 2 są zatrzymywane automatycznie przed generowaniem wideo &#8212; karta ma 12 GB i model potrzebuje jej prawie całej.</div>
+    <div id="vid-coord-status" style="font-size:.71rem;color:var(--muted);line-height:1.4">Sprawdzanie...</div>
   </div>
 </div>
 
@@ -2613,7 +2646,7 @@ function switchView(v) {
   document.getElementById('tab-pose').classList.toggle('active',      v==='pose');
   document.getElementById('tab-video').classList.toggle('active',     v==='video');
   if(v==='edit') loadEditHistory();
-  if(v==='video') loadWanVideoLoraOptions();
+  if(v==='video') { loadVideoConfig(); loadWanVideoLoraOptions(); }
 }
 
 /* ── Portrait / InstantID ── */
@@ -3170,18 +3203,93 @@ function pollPose(jid, btn, status) {
   });
 }
 /* ── Wideo: stan ── */
-var _vidMode   = 'wan_i2v';
-var _vidFrames = {start: null, end: null};   // {ref} z galerii albo {b64} z uploadu
+var _vidMode       = 'wan_i2v';
+var _vidProfile    = 'wysoka';
+var _vidConfig     = null;
+var _vidLoraList   = [];
+var _vidFrames     = {start: null, end: null};   // {ref} z galerii albo {b64} z uploadu
 var _vidPickTarget = 'start';
-var _vidLast   = null;                        // ostatni job: {seed, quality, params}
+var _vidLast       = null;
+var _vidActiveJid  = null;
+var _vidEstTimer   = null;
 
 var VIDEO_MODE_HINTS = {
-  wan_i2v: 'Zdjęcie niesie kompozycję, światło i styl — model dokłada sam ruch. ' +
-           'To najkrótsza droga do jakości Krea 2 w wideo.',
-  wan_t2v: 'Scena powstaje wyłącznie z opisu. Wygodne, ale estetyka zależy od modelu wideo, ' +
-           'który jest słabszy niż Krea 2.',
-  wan_flf: 'Podajesz dwa zdjęcia, model dogenerowuje przejście między nimi.'
+  wan_i2v: 'Zdjęcie niesie kompozycję, światło i styl — model dokłada sam ruch. Proporcje dopasowują się automatycznie do klatki startowej.',
+  wan_t2v: 'Scena powstaje wyłącznie z opisu. Użyj AI Prompt, żeby wygenerować naturalny opis filmowy dla Wan 2.2.',
+  wan_flf: 'Podajesz dwa zdjęcia, model dogenerowuje płynne przejście między nimi.'
 };
+
+function _round16(v) { return Math.max(256, Math.min(1536, Math.round(v / 16) * 16)); }
+
+function _autoMatchAspectFromSrc(src) {
+  if (!src) return;
+  var img = new Image();
+  img.onload = function () {
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    var ar = img.naturalWidth / img.naturalHeight;
+    var prof = (_vidConfig && _vidConfig.profiles && _vidConfig.profiles[_vidProfile]) || {};
+    var targetPx = (prof.default_res === '720p') ? 921600 : 399360;
+    var w = _round16(Math.sqrt(targetPx * ar));
+    var h = _round16(targetPx / w);
+    document.getElementById('video-w').value = w;
+    document.getElementById('video-h').value = h;
+    var tabs = document.querySelectorAll('#vid-ratio-tabs .vid-preset-btn');
+    for (var i = 0; i < tabs.length; i++) tabs[i].classList.remove('active');
+    var hint = document.getElementById('vid-dim-hint');
+    if (hint) hint.textContent = 'Auto-dopasowano do klatki (' + img.naturalWidth + '×' + img.naturalHeight + ') → ' + w + '×' + h + ' (' + (prof.default_res || '480p') + ').';
+    onVideoParamChange();
+  };
+  img.src = src;
+}
+
+function loadVideoConfig() {
+  fetch('/api/video/config').then(function (r) { return r.json(); }).then(function (d) {
+    if (!d || !d.ok) return;
+    _vidConfig = d;
+    var sel = document.getElementById('video-model');
+    var prev = sel.value;
+    sel.innerHTML = '';
+    (d.models || []).forEach(function (m) {
+      var opt = document.createElement('option');
+      opt.value = m.key;
+      opt.textContent = m.available ? m.label : (m.label + ' [brak plików na dysku]');
+      opt.disabled = !m.available;
+      sel.appendChild(opt);
+    });
+    if (prev && sel.querySelector('option[value="' + prev + '"]:not(:disabled)')) {
+      sel.value = prev;
+    } else {
+      sel.value = d.default_model || (d.models && d.models[0] && d.models[0].key) || '';
+    }
+    var negEl = document.getElementById('video-negative');
+    if (negEl && !negEl.value.trim() && d.default_negative) {
+      negEl.value = d.default_negative;
+    }
+    _renderCoordStatus(d.coordinator);
+    setVideoProfile(_vidProfile, true);
+  }).catch(function () {});
+}
+
+function _renderCoordStatus(st) {
+  var el = document.getElementById('vid-coord-status');
+  if (!el) return;
+  if (!st) {
+    el.textContent = 'Brak odpowiedzi koordynatora GPU.';
+    return;
+  }
+  var vram = (st.vram_free_mb != null && st.vram_total_mb != null)
+    ? (st.vram_free_mb + ' / ' + st.vram_total_mb + ' MB wolnego VRAM')
+    : 'VRAM nieznany';
+  var owner = st.busy ? ('Zajęte: ' + (st.owner || 'aktywny job')) : 'Wolne (gotowe)';
+  var emb = st.embedding_loaded ? 'embedding załadowany' : 'embedding zwolniony';
+  el.textContent = owner + ' · ' + vram + ' · ' + emb;
+}
+
+function refreshVideoCoordStatus() {
+  fetch('/api/video/config').then(function (r) { return r.json(); }).then(function (d) {
+    if (d && d.ok) _renderCoordStatus(d.coordinator);
+  }).catch(function () {});
+}
 
 function setVideoMode(mode) {
   _vidMode = mode;
@@ -3192,7 +3300,60 @@ function setVideoMode(mode) {
   document.getElementById('vid-frames-box').style.display = (mode === 'wan_t2v') ? 'none' : '';
   document.getElementById('vid-end-box').style.display    = (mode === 'wan_flf') ? '' : 'none';
   document.getElementById('vid-prompt-label').textContent =
-    (mode === 'wan_t2v') ? 'Opis sceny' : 'Opis ruchu';
+    (mode === 'wan_t2v') ? 'Opis sceny (Wan 2.2 T2V)' : 'Opis ruchu (Wan 2.2 I2V)';
+  setVideoProfile(_vidProfile, true);
+}
+
+function setVideoProfile(profileKey, keepDims) {
+  _vidProfile = profileKey || 'wysoka';
+  var tabs = document.querySelectorAll('#vid-profile-tabs .vid-preset-btn');
+  for (var i = 0; i < tabs.length; i++)
+    tabs[i].classList.toggle('active', tabs[i].getAttribute('data-profile') === _vidProfile);
+
+  var prof = (_vidConfig && _vidConfig.profiles && _vidConfig.profiles[_vidProfile]) || null;
+  var hintEl = document.getElementById('vid-profile-hint');
+  if (prof) {
+    if (hintEl) hintEl.textContent = prof.hint || '';
+    var isI2V = (_vidMode !== 'wan_t2v');
+    document.getElementById('video-steps').value    = prof.steps;
+    document.getElementById('video-cfg-high').value = (isI2V && prof.cfg_i2v_high != null) ? prof.cfg_i2v_high : prof.cfg_high;
+    document.getElementById('video-cfg-low').value  = (isI2V && prof.cfg_i2v_low  != null) ? prof.cfg_i2v_low  : prof.cfg_low;
+    document.getElementById('video-shift').value    = isI2V ? prof.shift_i2v : prof.shift_t2v;
+    document.getElementById('video-sampler').value  = prof.sampler;
+    document.getElementById('video-scheduler').value = prof.scheduler;
+    document.getElementById('video-rife').checked   = !!prof.interpolate;
+    var nagEl = document.getElementById('video-nag');
+    var nagLbl = document.getElementById('vid-nag-label');
+    if (nagEl) {
+      nagEl.disabled = !prof.supports_nag;
+      if (!prof.supports_nag) nagEl.checked = false;
+    }
+    if (nagLbl) nagLbl.style.opacity = prof.supports_nag ? '1' : '0.45';
+
+    if (!keepDims) {
+      if (_vidMode !== 'wan_t2v' && _vidFrames.start) {
+        _autoMatchAspectFromSrc(_vidFrames.start.b64 || ('/img/' + encodeURI(_vidFrames.start.ref)));
+      } else {
+        var w = (prof.default_res === '720p') ? 1280 : 832;
+        var h = (prof.default_res === '720p') ? 720  : 480;
+        document.getElementById('video-w').value = w;
+        document.getElementById('video-h').value = h;
+      }
+    }
+  }
+  _updateNegativeState();
+  onVideoParamChange();
+}
+
+function _updateNegativeState() {
+  var cfgH = parseFloat(document.getElementById('video-cfg-high').value) || 1.0;
+  var cfgL = parseFloat(document.getElementById('video-cfg-low').value) || 1.0;
+  var nag  = !!(document.getElementById('video-nag') && document.getElementById('video-nag').checked);
+  var active = (cfgH > 1.0 || cfgL > 1.0 || nag);
+  var negEl = document.getElementById('video-negative');
+  var stEl  = document.getElementById('vid-neg-status');
+  if (negEl) negEl.style.opacity = active ? '1' : '0.45';
+  if (stEl) stEl.textContent = active ? 'aktywny' : 'ignorowany przy CFG=1 bez NAG';
 }
 
 function setVideoRatio(btn) {
@@ -3201,11 +3362,113 @@ function setVideoRatio(btn) {
   btn.classList.add('active');
   document.getElementById('video-w').value = btn.getAttribute('data-w');
   document.getElementById('video-h').value = btn.getAttribute('data-h');
+  onVideoParamChange();
 }
 
 function swapVideoWH() {
   var w = document.getElementById('video-w'), h = document.getElementById('video-h');
   var tmp = w.value; w.value = h.value; h.value = tmp;
+  onVideoParamChange();
+}
+
+function onVideoParamChange() {
+  _updateNegativeState();
+  if (_vidEstTimer) clearTimeout(_vidEstTimer);
+  _vidEstTimer = setTimeout(updateVideoEstimate, 180);
+}
+
+function _collectVideoParams(profileOverride, seedOverride) {
+  var profKey  = profileOverride || _vidProfile || 'wysoka';
+  var fps      = parseInt(document.getElementById('video-fps').value) || 16;
+  var duration = parseFloat(document.getElementById('video-duration').value) || 5;
+  var seed     = (typeof seedOverride === 'number')
+               ? seedOverride
+               : (parseInt(document.getElementById('video-seed').value));
+  var p = {
+    backend:       'wanvideo',
+    video_mode:    _vidMode,
+    video_model:   document.getElementById('video-model').value || 'wan22_a14b_q4ks',
+    video_profile: profKey,
+    positive:      document.getElementById('video-prompt').value.trim(),
+    negative:      document.getElementById('video-negative').value.trim(),
+    width:         parseInt(document.getElementById('video-w').value) || 832,
+    height:        parseInt(document.getElementById('video-h').value) || 480,
+    length:        Math.round(duration * fps),
+    fps:           fps,
+    seed:          isNaN(seed) ? -1 : seed,
+    extra_loras:   _collectVideoLoras(),
+  };
+  if (profileOverride === 'szkic') {
+    p.steps = 4;
+    p.interpolate = false;
+    p.use_nag = false;
+  } else {
+    p.steps       = parseInt(document.getElementById('video-steps').value) || 8;
+    p.cfg_high    = parseFloat(document.getElementById('video-cfg-high').value) || 1.0;
+    p.cfg_low     = parseFloat(document.getElementById('video-cfg-low').value) || 1.0;
+    p.shift       = parseFloat(document.getElementById('video-shift').value) || 5.0;
+    p.sampler     = document.getElementById('video-sampler').value || 'euler';
+    p.scheduler   = document.getElementById('video-scheduler').value || 'simple';
+    p.interpolate = !!document.getElementById('video-rife').checked;
+    p.use_nag     = !!(document.getElementById('video-nag') && document.getElementById('video-nag').checked);
+  }
+  if (_vidMode !== 'wan_t2v' && _vidFrames.start) {
+    if (_vidFrames.start.b64) p.start_image_b64 = _vidFrames.start.b64;
+    else                      p.start_image     = _vidFrames.start.ref;
+  }
+  if (_vidMode === 'wan_flf' && _vidFrames.end) {
+    if (_vidFrames.end.b64) p.end_image_b64 = _vidFrames.end.b64;
+    else                    p.end_image     = _vidFrames.end.ref;
+  }
+  return p;
+}
+
+function updateVideoEstimate() {
+  var box = document.getElementById('vid-est-box');
+  if (!box) return;
+  var p = _collectVideoParams();
+  fetch('/api/video/estimate', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(p)
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    if (!d) return;
+    if (!d.ok) {
+      box.style.borderColor = '#991b1b';
+      box.style.color = '#fca5a5';
+      box.textContent = '⚠ ' + (d.error || 'Parametry przekraczają limit koordynatora GPU.');
+      return;
+    }
+    var estMin = Math.max(1, Math.round((d.est_s || 0) / 60));
+    var budMin = Math.max(1, Math.round((d.budget_s || 0) / 60));
+    box.style.borderColor = d.warning ? '#a16207' : 'var(--border)';
+    box.style.color = d.warning ? '#fde68a' : 'var(--muted)';
+    box.textContent = d.warning
+      ? ('⏱ ' + d.warning)
+      : ('⏱ Szacowany czas: ~' + estMin + ' min (budżet koordynatora: ' + budMin + ' min).');
+  }).catch(function () {});
+}
+
+/* ── Wideo: AI Prompt (Wan 2.2) ── */
+function aiGenerateVideoPrompt() {
+  var el = document.getElementById('video-prompt');
+  var desc = el.value.trim();
+  if (!desc) return toast('Wpisz najpierw krótki opis sceny lub ruchu (może być po polsku)', 'err');
+  var btn = document.getElementById('vid-ai-prompt-btn');
+  var orig = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ Piszę...';
+  var mode = (_vidMode === 'wan_t2v') ? 'video_t2v' : 'video_i2v';
+  fetch('/api/ai-prompt', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({description: desc, mode: mode})
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    btn.disabled = false; btn.textContent = orig;
+    if (!d.ok) return toast('AI Prompt: ' + (d.error || 'błąd'), 'err');
+    if (d.positive) el.value = d.positive;
+    toast('Wygenerowano prompt Wan 2.2 (' + (mode === 'video_t2v' ? 'T2V' : 'I2V') + ')', 'ok');
+  }).catch(function () {
+    btn.disabled = false; btn.textContent = orig;
+    toast('Błąd połączenia z AI Prompt', 'err');
+  });
 }
 
 /* ── Wideo: wybór klatki ── */
@@ -3214,13 +3477,15 @@ function _renderFramePreview(which) {
   var f = _vidFrames[which];
   while (box.firstChild) box.removeChild(box.firstChild);
   if (!f) { box.textContent = 'Nie wybrano'; return; }
+  var src = f.b64 ? f.b64 : ('/img/' + encodeURI(f.ref));
   var img = document.createElement('img');
-  img.src = f.b64 ? f.b64 : ('/img/' + encodeURI(f.ref));
+  img.src = src;
   img.style.cssText = 'max-width:100%;max-height:150px;border-radius:8px;display:block;margin:0 auto';
   var cap = document.createElement('div');
   cap.style.cssText = 'font-size:.68rem;color:var(--muted);margin-top:4px;text-align:center;word-break:break-all';
   cap.textContent = f.b64 ? 'wgrany plik' : f.ref.split('/').pop();
   box.appendChild(img); box.appendChild(cap);
+  if (which === 'start') _autoMatchAspectFromSrc(src);
 }
 
 function _imagesFromHistory(rows) {
@@ -3294,148 +3559,179 @@ function uploadFrameFile(which, input) {
   input.value = '';
 }
 
-/* ── Wideo: LoRA ── */
+/* ── Wideo: Multi-LoRA (Wan 14B, auto-parowanie High/Low) ── */
 function loadWanVideoLoraOptions() {
-  fetch('/api/loras').then(function (r) { return r.json(); }).then(function (names) {
-    ['video-lora-high', 'video-lora-low'].forEach(function (selId) {
-      var sel = document.getElementById(selId);
-      var cur = sel.value;
-      var wantHigh = selId.indexOf('high') !== -1;
-      sel.innerHTML = '<option value="">— Brak —</option>';
-      names.filter(function (n) {
-        /* Akceleracyjne (Lightning/lightx2v) są podpięte automatycznie — nie zaśmiecaj listy.
-           Poza tym pokaż tylko plik pasujący do eksperta, którego dotyczy ten select. */
-        if (/lightning|lightx2v/i.test(n)) return false;
-        var lo = n.toLowerCase();
-        var isHigh = lo.indexOf('high') !== -1, isLow = lo.indexOf('low') !== -1;
-        if (!isHigh && !isLow) return true;          // nazwa nic nie mówi — pokaż w obu
-        return wantHigh ? isHigh : isLow;
-      }).forEach(function (name) {
-        var opt = document.createElement('option');
-        opt.value = name; opt.textContent = name;
-        sel.appendChild(opt);
-      });
-      sel.value = cur;
-    });
+  fetch('/api/video/loras').then(function (r) { return r.json(); }).then(function (items) {
+    _vidLoraList = Array.isArray(items) ? items : [];
+    var container = document.getElementById('vid-lora-slots');
+    if (container && !container.children.length) addVideoLoraSlot();
+    else _refreshAllLoraSelects();
+  }).catch(function () {});
+}
+
+function _populateLoraSelect(sel, wantRole, curVal) {
+  sel.innerHTML = '<option value="">— Brak —</option>';
+  _vidLoraList.forEach(function (it) {
+    if (it.role !== 'both' && it.role !== wantRole) return;
+    var opt = document.createElement('option');
+    opt.value = it.name;
+    opt.textContent = it.name + (it.i2v_only ? ' [I2V]' : '');
+    sel.appendChild(opt);
+  });
+  sel.value = curVal || '';
+}
+
+function _refreshAllLoraSelects() {
+  var rows = document.querySelectorAll('#vid-lora-slots .vid-lora-row');
+  rows.forEach(function (row) {
+    var sh = row.querySelector('.vl-high'), sl = row.querySelector('.vl-low');
+    if (sh) _populateLoraSelect(sh, 'high', sh.value);
+    if (sl) _populateLoraSelect(sl, 'low', sl.value);
   });
 }
 
-/* ── Wideo: generowanie ── */
-var VIDEO_STEPS = {draft: 4, final: 8};
+function addVideoLoraSlot() {
+  var container = document.getElementById('vid-lora-slots');
+  if (!container || container.children.length >= 3) return;
+  var row = document.createElement('div');
+  row.className = 'vid-lora-row';
+  row.style.cssText = 'border:1px solid var(--border);border-radius:8px;padding:6px;background:rgba(15,23,42,.35)';
+  row.innerHTML =
+    '<div style="display:flex;gap:5px;margin-bottom:4px">' +
+      '<div style="flex:1"><label style="font-size:.66rem;color:var(--muted)">High noise</label>' +
+      '<select class="vl-high" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.76rem"></select></div>' +
+      '<div style="width:64px"><label style="font-size:.66rem;color:var(--muted)">Siła H</label>' +
+      '<input type="number" class="vl-sh" value="0.8" min="-2" max="2" step="0.05" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.76rem"></div>' +
+    '</div>' +
+    '<div style="display:flex;gap:5px;align-items:end">' +
+      '<div style="flex:1"><label style="font-size:.66rem;color:var(--muted)">Low noise</label>' +
+      '<select class="vl-low" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.76rem"></select></div>' +
+      '<div style="width:64px"><label style="font-size:.66rem;color:var(--muted)">Siła L</label>' +
+      '<input type="number" class="vl-sl" value="1.0" min="-2" max="2" step="0.05" style="width:100%;background:var(--panel);border:1px solid var(--border);color:var(--text);padding:5px;border-radius:6px;font-size:.76rem"></div>' +
+      '<button type="button" onclick="this.closest(\'.vid-lora-row\').remove();updateAddLoraBtn()" style="background:none;border:1px solid var(--border);color:#fca5a5;padding:4px 7px;border-radius:6px;cursor:pointer;font-size:.74rem">&times;</button>' +
+    '</div>';
+  container.appendChild(row);
+  var selH = row.querySelector('.vl-high'), selL = row.querySelector('.vl-low');
+  _populateLoraSelect(selH, 'high', '');
+  _populateLoraSelect(selL, 'low', '');
+  selH.onchange = function () {
+    var it = _vidLoraList.find(function (x) { return x.name === selH.value; });
+    if (it && it.pair && !selL.value) selL.value = it.pair;
+    else if (it && it.role === 'both' && !selL.value) selL.value = it.name;
+  };
+  selL.onchange = function () {
+    var it = _vidLoraList.find(function (x) { return x.name === selL.value; });
+    if (it && it.pair && !selH.value) selH.value = it.pair;
+    else if (it && it.role === 'both' && !selH.value) selH.value = it.name;
+  };
+  updateAddLoraBtn();
+}
 
-function startVideoGen(quality, seedOverride) {
-  quality = quality || 'final';
-  var prompt = document.getElementById('video-prompt').value.trim();
-  if (!prompt) return toast('Opisz, co ma się dziać w kadrze', 'err');
+function updateAddLoraBtn() {
+  var c = document.getElementById('vid-lora-slots');
+  var b = document.getElementById('vid-lora-add-btn');
+  if (b && c) b.disabled = (c.children.length >= 3);
+}
+
+function _collectVideoLoras() {
+  var out = [];
+  document.querySelectorAll('#vid-lora-slots .vid-lora-row').forEach(function (row) {
+    var nh = (row.querySelector('.vl-high') && row.querySelector('.vl-high').value) || '';
+    var nl = (row.querySelector('.vl-low')  && row.querySelector('.vl-low').value)  || '';
+    if (!nh && !nl) return;
+    var sh = parseFloat(row.querySelector('.vl-sh').value);
+    var sl = parseFloat(row.querySelector('.vl-sl').value);
+    out.push({
+      name_high: nh, name_low: nl,
+      strength_high: isNaN(sh) ? 0.8 : sh,
+      strength_low:  isNaN(sl) ? 1.0 : sl,
+    });
+  });
+  return out;
+}
+
+/* ── Wideo: generowanie i anulowanie ── */
+function startVideoGen(profileOverride, seedOverride) {
+  var params = _collectVideoParams(profileOverride, seedOverride);
+  if (!params.positive) return toast('Opisz, co ma się dziać w kadrze', 'err');
   if (_vidMode !== 'wan_t2v' && !_vidFrames.start)
     return toast('Wybierz klatkę startową', 'err');
   if (_vidMode === 'wan_flf' && !_vidFrames.end)
     return toast('Ten tryb wymaga też klatki końcowej', 'err');
 
-  var btn    = document.getElementById(quality === 'draft' ? 'video-draft-btn' : 'video-gen-btn');
-  var other  = document.getElementById(quality === 'draft' ? 'video-gen-btn' : 'video-draft-btn');
+  var isDraft = (params.video_profile === 'szkic');
+  var btn    = document.getElementById(isDraft ? 'video-draft-btn' : 'video-gen-btn');
+  var other  = document.getElementById(isDraft ? 'video-gen-btn' : 'video-draft-btn');
   var status = document.getElementById('video-status');
   var label  = btn.textContent;
   btn.disabled = other.disabled = true;
   btn.textContent = '⏳ Generowanie...';
 
-  var fps      = parseInt(document.getElementById('video-fps').value) || 16;
-  var duration = parseFloat(document.getElementById('video-duration').value) || 5;
-  var loraHigh = document.getElementById('video-lora-high').value;
-  var loraLow  = document.getElementById('video-lora-low').value;
-  var loraStr  = parseFloat(document.getElementById('video-lora-strength').value) || 1.0;
-  var seed     = (typeof seedOverride === 'number')
-               ? seedOverride
-               : (parseInt(document.getElementById('video-seed').value));
-
-  var params = {
-    backend:    'wanvideo',
-    video_mode: _vidMode,
-    positive:   prompt,
-    negative:   document.getElementById('video-negative').value.trim(),
-    width:      parseInt(document.getElementById('video-w').value),
-    height:     parseInt(document.getElementById('video-h').value),
-    length:     Math.round(duration * fps),
-    fps:        fps,
-    steps:      VIDEO_STEPS[quality],
-    /* Interpolacja RIFE tylko w Finale: podwaja liczbę klatek, więc 16 fps staje się
-       płynnym 32 fps. W szkicu zbędna — szkic ocenia ruch i kompozycję, nie płynność. */
-    interpolate: (quality === 'final'),
-    seed:       isNaN(seed) ? -1 : seed,
-    extra_lora_high: loraHigh ? {name: loraHigh, strength: loraStr} : null,
-    extra_lora_low:  loraLow  ? {name: loraLow,  strength: loraStr} : null
-  };
-  if (_vidMode !== 'wan_t2v' && _vidFrames.start) {
-    if (_vidFrames.start.b64) params.start_image_b64 = _vidFrames.start.b64;
-    else                      params.start_image     = _vidFrames.start.ref;
-  }
-  if (_vidMode === 'wan_flf' && _vidFrames.end) {
-    if (_vidFrames.end.b64) params.end_image_b64 = _vidFrames.end.b64;
-    else                    params.end_image     = _vidFrames.end.ref;
-  }
-
-  status.textContent = 'Zwalnianie karty i ładowanie modelu Wan 2.2...';
-  fetch('/api/generate', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                          body: JSON.stringify(params)})
-  .then(function (r) { return r.json(); })
-  .then(function (d) {
+  status.textContent = 'Wysyłanie zadania do koordynatora GPU...';
+  fetch('/api/generate', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(params)
+  }).then(function (r) { return r.json(); }).then(function (d) {
     if (!d.ok) {
-      toast(d.error || 'Blad', 'err');
+      toast(d.error || 'Błąd', 'err');
       btn.disabled = other.disabled = false; btn.textContent = label; status.textContent = '';
       return;
     }
+    _vidActiveJid = d.job_id;
     document.getElementById('video-progress-wrap').style.display = 'block';
-    pollVideoGen(d.job_id, btn, other, status, label, quality, params);
-  })
-  .catch(function () {
-    toast('Blad polaczenia', 'err');
+    var cb = document.getElementById('vid-cancel-btn');
+    if (cb) { cb.style.display = ''; cb.disabled = false; cb.textContent = '■ Anuluj'; }
+    pollVideoGen(d.job_id, btn, other, status, label, params);
+  }).catch(function () {
+    toast('Błąd połączenia', 'err');
     btn.disabled = other.disabled = false; btn.textContent = label; status.textContent = '';
   });
 }
 
-/* Szacunek czasu z dwóch pomiarów na RTX 3060 (640x640, 49 klatek, VAE na GPU):
-   4 kroki bez RIFE = 240 s, 8 kroków z RIFE = 400 s. Rozbite na stały narzut
-   (zwolnienie karty, załadowanie ~17 GB wag, encode klatki) i część zależną od kroków.
-   Pasek ma orientować, nie wróżyć. */
-var VIDEO_EST_FIXED_S = 110, VIDEO_EST_PER_STEP_S = 32,
-    VIDEO_EST_RIFE_S = 30, VIDEO_EST_BASE_PX = 640 * 640, VIDEO_EST_BASE_FRAMES = 49;
-function _videoEstSeconds(p) {
-  var scale = ((p.width * p.height) / VIDEO_EST_BASE_PX) * (p.length / VIDEO_EST_BASE_FRAMES);
-  var work  = (VIDEO_EST_PER_STEP_S * p.steps + (p.interpolate ? VIDEO_EST_RIFE_S : 0)) * scale;
-  return Math.max(90, Math.round(VIDEO_EST_FIXED_S + work));
+function cancelVideoJob() {
+  if (!_vidActiveJid) return;
+  var cb = document.getElementById('vid-cancel-btn');
+  if (cb) { cb.disabled = true; cb.textContent = 'Anulowanie...'; }
+  fetch('/api/job/' + _vidActiveJid + '/cancel', {method: 'POST'})
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      toast((d && d.msg) || 'Przerywam generowanie i przywracam embedding...', 'ok');
+    }).catch(function () {
+      toast('Błąd wysyłania anulowania', 'err');
+    });
 }
 
-function pollVideoGen(jid, btn, other, status, label, quality, params) {
-  var est = _videoEstSeconds(params);
+function pollVideoGen(jid, btn, other, status, label, params) {
   fetch('/api/job/' + jid).then(function (r) { return r.json(); }).then(function (d) {
     function reset() {
+      _vidActiveJid = null;
       document.getElementById('video-progress-wrap').style.display = 'none';
+      var cb = document.getElementById('vid-cancel-btn');
+      if (cb) cb.style.display = 'none';
       btn.disabled = other.disabled = false; btn.textContent = label; status.textContent = '';
+      refreshVideoCoordStatus();
     }
+    var titleEl = document.getElementById('video-prog-title');
+    if (titleEl && d.phase_label) titleEl.textContent = d.phase_label;
+
     if (d.status === 'generating' && d.progress && typeof d.progress.elapsed === 'number') {
       var pr = d.progress, el = pr.elapsed;
       var mm = Math.floor(el / 60), ss = el % 60;
       var clock = mm + ':' + (ss < 10 ? '0' : '') + ss;
-      var pct, phase, extra = '';
-
+      var budMin = pr.budget_s ? Math.round(pr.budget_s / 60) : (d.budget_s ? Math.round(d.budget_s / 60) : null);
+      var pct = 0, phase = 'Generowanie...', extra = '';
       if (typeof pr.pct === 'number') {
-        /* Realny postęp z WebSocketa ComfyUI: procent liczony z wag wszystkich węzłów
-           grafu, nie z upływu czasu. Nazwa fazy mówi, co dzieje się teraz. */
         pct = pr.pct;
         phase = pr.phase || 'Generowanie...';
         if (pr.step != null && pr.steps_total) extra = '  krok ' + pr.step + '/' + pr.steps_total;
         var left = pct > 3 ? Math.round(el * (100 - pct) / pct) : null;
-        extra += left != null
-          ? '  ·  ' + clock + ', zostało ~' + Math.max(1, Math.round(left / 60)) + ' min'
-          : '  ·  ' + clock;
+        extra += '  ·  ' + clock + (left != null ? (', zostało ~' + Math.max(1, Math.round(left / 60)) + ' min') : '');
       } else {
-        /* Fallback, gdy WebSocket nie odpowiada: szacunek z dwóch pomiarów. */
-        pct = Math.min(95, Math.round(el / est * 100));
-        phase = el < 90 ? 'Zwalnianie karty i ładowanie modelu...'
-              : el < est * 0.85 ? 'Generowanie klatek...'
-              : 'Dekodowanie i zapis wideo...';
-        extra = '  ·  ' + clock + ' z ~' + Math.round(est / 60) + ' min (szacunek)';
+        pct = Math.min(95, budMin ? Math.round(el / (budMin * 45) * 100) : 10);
+        phase = 'Ładowanie modelu i generowanie klatek...';
+        extra = '  ·  ' + clock;
       }
+      if (budMin) extra += '  (budżet ' + budMin + ' min)';
       document.getElementById('vid-prog-fill').style.width = pct + '%';
       document.getElementById('video-prog-pct').textContent = pct + '%';
       document.getElementById('video-prog-detail').textContent = phase + extra;
@@ -3444,22 +3740,24 @@ function pollVideoGen(jid, btn, other, status, label, quality, params) {
       document.getElementById('vid-prog-fill').style.width = '100%';
       document.getElementById('video-prog-pct').textContent = '100%';
       reset();
-      _vidLast = {seed: d.seed, quality: quality, params: params};
-      renderVideoResult(d.images || [], quality, d.seed);
+      _vidLast = {seed: d.seed, profile: params.video_profile, params: params};
+      renderVideoResult(d.images || [], params.video_profile, d.seed);
       loadHistory();
     } else if (d.status === 'error' || d.status === 'cancelled') {
       reset();
-      toast((d.status === 'cancelled' ? 'Anulowano: ' : 'Blad: ') + (d.error || 'nieznany'), d.status === 'cancelled' ? 'info' : 'err');
+      toast((d.status === 'cancelled' ? 'Anulowano: ' : 'Błąd: ') + (d.error || 'nieznany'), d.status === 'cancelled' ? 'info' : 'err');
     } else {
       status.textContent = d.phase_label || ((d.status === 'queued')
-        ? 'W kolejce - start, gdy karta skończy poprzednie zadanie...'
+        ? 'W kolejce — start, gdy karta skończy poprzednie zadanie...'
         : 'Generowanie wideo...');
-      setTimeout(function () { pollVideoGen(jid, btn, other, status, label, quality, params); }, 3000);
+      setTimeout(function () { pollVideoGen(jid, btn, other, status, label, params); }, 3000);
     }
+  }).catch(function () {
+    setTimeout(function () { pollVideoGen(jid, btn, other, status, label, params); }, 4000);
   });
 }
 
-function renderVideoResult(paths, quality, seed) {
+function renderVideoResult(paths, profileKey, seed) {
   var results = document.getElementById('video-results');
   while (results.firstChild) results.removeChild(results.firstChild);
 
@@ -3473,15 +3771,16 @@ function renderVideoResult(paths, quality, seed) {
     wrap.appendChild(vid);
 
     var bar = document.createElement('div');
-    bar.style.cssText = 'display:flex;gap:6px;margin-top:6px';
+    bar.style.cssText = 'display:flex;gap:6px;margin-top:6px;flex-wrap:wrap';
 
-    if (quality === 'draft') {
+    if (profileKey === 'szkic') {
       var fin = document.createElement('button');
-      fin.textContent = '🎬 Powtórz w Finale (8 kroków, ten sam seed i kadr)';
-      fin.style.cssText = 'flex:2;background:linear-gradient(135deg,#7c3aed,#db2777);border:none;color:#fff;padding:8px;border-radius:8px;font-size:.82rem;font-weight:600;cursor:pointer';
+      fin.textContent = '🎬 Powtórz w profilu Wysoka (Hybrid, ten sam seed)';
+      fin.style.cssText = 'flex:2;background:linear-gradient(135deg,#7c3aed,#db2777);border:none;color:#fff;padding:8px;border-radius:8px;font-size:.8rem;font-weight:600;cursor:pointer';
       fin.onclick = function () {
         document.getElementById('video-seed').value = seed;
-        startVideoGen('final', seed);
+        setVideoProfile('wysoka', true);
+        startVideoGen('wysoka', seed);
       };
       bar.appendChild(fin);
     }
@@ -3497,7 +3796,7 @@ function renderVideoResult(paths, quality, seed) {
 
     var meta = document.createElement('div');
     meta.style.cssText = 'font-size:.7rem;color:var(--muted);margin-top:5px;text-align:center';
-    meta.textContent = (quality === 'draft' ? 'Szkic' : 'Finał') + ' · seed ' + seed;
+    meta.textContent = 'Profil: ' + profileKey + ' · seed ' + seed;
     wrap.appendChild(meta);
 
     results.appendChild(wrap);
